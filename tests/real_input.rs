@@ -586,3 +586,49 @@ fn its_own_window_is_never_clicked() {
     drop(runner);
     own.join().unwrap();
 }
+
+/// The app itself, from its settings file to its exit.
+#[test]
+#[ignore = "moves the mouse"]
+fn the_app_starts_with_the_hotkey_and_closes_cleanly() {
+    const F14: Key = Key::new(0x65);
+    let window = Window::open(300, 300);
+    let folder = folder("app");
+    let (x, y) = window.middle;
+    let settings = format!(
+        r#"{{"version":1,"hotkey":{{"scan":101,"extended":false}},"window":[900,60],
+            "setup":{{"interval_ms":20,"fixed_spot":true,"spot":[{x},{y}]}}}}"#
+    );
+    fs::write(folder.join("settings.json"), settings).unwrap();
+    let app = || {
+        let mut app = Process::new(env!("CARGO_BIN_EXE_clickwork"));
+        app.env("CLICKWORK_DIR", &folder).spawn().unwrap()
+    };
+    let find = || unsafe { FindWindowW(None, w!("Clickwork test")) };
+    let mut first = app();
+    wait_until("the app opens", || find().is_ok());
+    sleep(ms(1000));
+
+    let mut second = app();
+    assert!(second.wait().unwrap().success());
+    assert!(first.try_wait().unwrap().is_none(), "only the second copy closes");
+
+    user_key(F14, true);
+    user_key(F14, false);
+    assert_eq!(window.next(20).len(), 20);
+    user_key(F14, true);
+    user_key(F14, false);
+    sleep(ms(100));
+    window.lines.try_iter().count();
+    window.assert_silent();
+
+    unsafe { PostMessageW(Some(find().unwrap()), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    let start = Instant::now();
+    while first.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < ms(5000), "the app doesn't close");
+        sleep(ms(20));
+    }
+    assert!(first.wait().unwrap().success());
+    let (saved, notice) = clickwork::store::load(&folder);
+    assert_eq!((saved.setup.spot, saved.setup.interval_ms, notice), ((x, y), 20, None));
+}
