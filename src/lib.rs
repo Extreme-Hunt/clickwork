@@ -1,0 +1,4 @@
+//! Clickwork: an auto clicker and key presser. `model` and `engine` know nothing about Windows or egui.
+
+pub mod engine;
+pub mod model;
