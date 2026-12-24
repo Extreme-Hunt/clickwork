@@ -1,0 +1,47 @@
+mod clock;
+mod listen;
+mod send;
+mod target;
+
+pub use clock::{Alarm, Clock};
+pub use listen::{Event, Listener, set_running};
+pub use send::{Sender, TAG};
+pub use target::Target;
+
+use crate::model::Key;
+use windows::Win32::UI::{
+    HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+    Input::KeyboardAndMouse::{GetKeyNameTextW, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW},
+};
+
+/// Makes all positions real pixels, on every screen. Call it before anything else.
+pub fn init() {
+    // Fails if it has been set already, which is fine.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+/// The name of a key on the current keyboard layout.
+pub fn key_name(key: Key) -> String {
+    let mut name = [0; 64];
+    let code = i32::from(key.scan) << 16 | i32::from(key.extended) << 24;
+    match unsafe { GetKeyNameTextW(code, &mut name) } {
+        length if length > 0 => String::from_utf16_lossy(&name[..length as usize]),
+        _ => format!("Key {}", key.scan),
+    }
+}
+
+/// Windows reports Pause and Num Lock with scan codes that it doesn't accept back.
+const PAUSE: Key = Key::new(0x45);
+const NUM_LOCK: Key = Key { scan: 0x45, extended: true };
+
+fn virtual_key(key: Key) -> u16 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_NUMLOCK, VK_PAUSE};
+    match key {
+        PAUSE => VK_PAUSE.0,
+        NUM_LOCK => VK_NUMLOCK.0,
+        _ => {
+            let scan = u32::from(key.scan) | if key.extended { 0xE000 } else { 0 };
+            unsafe { MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX) as u16 }
+        }
+    }
+}

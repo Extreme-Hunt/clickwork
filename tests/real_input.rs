@@ -1,0 +1,588 @@
+//! Tests with real mouse and keyboard input, aimed at a small window of their own.
+//!
+//! They move the mouse, so they only run when asked for:
+//! `cargo test --test real_input -- --ignored --test-threads=1`
+#![cfg(windows)]
+
+use clickwork::{
+    engine::Command::{self, *},
+    model::{Action, Button, Combo, Device, Key, Setup, StopRule},
+    platform::{self, Blocked, Event, Listener, Sender, TAG},
+    runner::{End, Runner, State},
+};
+use std::{
+    env, fs,
+    io::{BufRead, BufReader},
+    path::PathBuf,
+    process::{Child, Command as Process, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+use windows::core::{BOOL, w};
+
+const E: Key = Key::new(0x12);
+const CTRL: Key = Key::new(0x1D);
+const F6: Key = Key::new(0x40);
+const F13: Key = Key::new(0x64);
+const SIZE: i32 = 240;
+
+fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
+// ---- The window, in a process of its own, because Clickwork never clicks its own windows ----
+
+#[test]
+#[ignore = "started by the other tests"]
+fn window_process() {
+    let Ok(place) = env::var("CLICKWORK_TEST_WINDOW") else { return };
+    let (x, y) = place.split_once(',').unwrap();
+    platform::init();
+    unsafe {
+        let window = open_window(x.parse().unwrap(), y.parse().unwrap());
+        println!("\n@ready {}", GetDpiForWindow(window));
+        pump(|| false);
+    }
+}
+
+unsafe fn open_window(x: i32, y: i32) -> HWND {
+    unsafe {
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(report),
+            hInstance: GetModuleHandleW(None).unwrap().into(),
+            lpszClassName: w!("ClickworkTest"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let (name, instance) = (class.lpszClassName, Some(class.hInstance));
+        let style = WS_POPUP | WS_VISIBLE;
+        CreateWindowExW(
+            WS_EX_TOPMOST,
+            name,
+            name,
+            style,
+            x,
+            y,
+            SIZE,
+            SIZE,
+            None,
+            None,
+            instance,
+            None,
+        )
+        .unwrap()
+    }
+}
+
+unsafe fn pump(done: impl Fn() -> bool) {
+    unsafe {
+        let mut message = MSG::default();
+        while !done() && GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+unsafe extern "system" fn report(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let button = match message {
+            WM_LBUTTONDOWN => "down left",
+            WM_LBUTTONUP => "up left",
+            WM_MBUTTONDOWN => "down middle",
+            WM_MBUTTONUP => "up middle",
+            WM_RBUTTONDOWN => "down right",
+            WM_RBUTTONUP => "up right",
+            WM_KEYDOWN | WM_SYSKEYDOWN => "keydown",
+            WM_KEYUP | WM_SYSKEYUP => "keyup",
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                ""
+            }
+            _ => return DefWindowProcW(window, message, w, l),
+        };
+        let ours = GetMessageExtraInfo().0 as usize == TAG;
+        if button.starts_with("key") {
+            println!("@{button} {:#x} {} {ours}", l.0 >> 16 & 0xFF, l.0 >> 24 & 1);
+        } else if !button.is_empty() {
+            let at = GetMessagePos();
+            println!("@{button} {} {} {ours}", at as u16 as i16, (at >> 16) as u16 as i16);
+        }
+        LRESULT(0)
+    }
+}
+
+struct Window {
+    child: Child,
+    lines: Receiver<String>,
+    middle: (i32, i32),
+    dpi: String,
+}
+
+impl Window {
+    fn open(x: i32, y: i32) -> Self {
+        platform::init();
+        let mut child = Process::new(env::current_exe().unwrap())
+            .args(["--exact", "window_process", "--ignored", "--nocapture"])
+            .env("CLICKWORK_TEST_WINDOW", format!("{x},{y}"))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                if let Some(line) = line.strip_prefix('@') {
+                    let _ = sender.send(line.to_owned());
+                }
+            }
+        });
+        let ready = lines.recv_timeout(ms(5000)).expect("the window opens");
+        let dpi = ready.strip_prefix("ready ").unwrap().to_owned();
+        Self { child, lines, middle: (x + SIZE / 2, y + SIZE / 2), dpi }
+    }
+
+    /// Opens it with the keyboard focus, which a click gives it.
+    fn open_focused() -> (Self, Sender) {
+        let window = Self::open(300, 300);
+        let mut sender = Sender::default();
+        window.focus(&mut sender);
+        (window, sender)
+    }
+
+    fn focus(&self, sender: &mut Sender) {
+        let (x, y) = self.middle;
+        assert!(sender.send(&[
+            MoveTo(x, y),
+            MouseDown(Button::Left),
+            MouseUp(Button::Left),
+            MoveBack
+        ]));
+        assert_eq!(self.next(2).len(), 2);
+    }
+
+    /// The next `count` lines, or fewer if they don't come.
+    fn next(&self, count: usize) -> Vec<String> {
+        (0..count).map_while(|_| self.lines.recv_timeout(ms(1500)).ok()).collect()
+    }
+
+    fn assert_silent(&self) {
+        assert_eq!(self.lines.recv_timeout(ms(300)), Err(mpsc::RecvTimeoutError::Timeout));
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn cursor() -> (i32, i32) {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) }.unwrap();
+    (point.x, point.y)
+}
+
+fn is_down(key: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(key.0.into()) < 0 }
+}
+
+/// Input as if it came from the user: without Clickwork's tag.
+fn user_key(key: Key, down: bool) {
+    let mut flags = KEYEVENTF_SCANCODE;
+    if !down {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    if key.extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    let ki = KEYBDINPUT { wScan: key.scan, dwFlags: flags, ..Default::default() };
+    send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } });
+}
+
+fn user_mouse(flags: MOUSE_EVENT_FLAGS) {
+    let mi = MOUSEINPUT { dwFlags: flags, ..Default::default() };
+    send(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } });
+}
+
+fn send(input: INPUT) {
+    assert_eq!(unsafe { SendInput(&[input], size_of::<INPUT>() as i32) }, 1);
+    sleep(ms(30));
+}
+
+fn listen(hotkey: Key) -> (Listener, Receiver<Event>) {
+    let (sender, events) = mpsc::channel();
+    (
+        Listener::start(hotkey, move |event| {
+            let _ = sender.send(event);
+        })
+        .unwrap(),
+        events,
+    )
+}
+
+fn events(receiver: &Receiver<Event>) -> Vec<Event> {
+    sleep(ms(100));
+    receiver.try_iter().collect()
+}
+
+fn folder(name: &str) -> PathBuf {
+    let folder = env::temp_dir().join("clickwork-tests").join(name);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < ms(5000), "waited too long: {what}");
+        sleep(ms(5));
+    }
+}
+
+// ---- Sending ----
+
+#[test]
+#[ignore = "moves the mouse"]
+fn clicks_land_on_the_exact_pixel_of_every_screen() {
+    unsafe extern "system" fn add(_: HMONITOR, _: HDC, area: *mut RECT, list: LPARAM) -> BOOL {
+        unsafe { (*(list.0 as *mut Vec<RECT>)).push(*area) };
+        true.into()
+    }
+    platform::init();
+    let mut screens: Vec<RECT> = vec![];
+    let list = LPARAM(&raw mut screens as isize);
+    unsafe { EnumDisplayMonitors(None, None, Some(add), list) }.unwrap();
+    for screen in screens {
+        let (left, top) = (screen.left + 101, screen.top + 101);
+        let window = Window::open(left, top);
+        println!("screen {screen:?}, {} dpi", window.dpi);
+        let mut sender = Sender::default();
+        let before = cursor();
+        for (x, y) in [(left, top), (left + 77, top + 133), (left + SIZE - 1, top + SIZE - 1)] {
+            for (button, name) in
+                [(Button::Left, "left"), (Button::Middle, "middle"), (Button::Right, "right")]
+            {
+                let click = [MoveTo(x, y), MouseDown(button), MouseUp(button), MoveBack];
+                assert!(sender.send(&click));
+                let expected =
+                    [format!("down {name} {x} {y} true"), format!("up {name} {x} {y} true")];
+                assert_eq!(window.next(2), expected);
+                assert_eq!(cursor(), before);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn keys_arrive_in_order_as_physical_keys() {
+    let (window, mut sender) = Window::open_focused();
+    let left_arrow = Key { scan: 0x4B, extended: true };
+    let right_ctrl = Key { scan: 0x1D, extended: true };
+    let shift_e = [Key::new(0x2A), E];
+    for keys in [vec![E], shift_e.to_vec(), vec![left_arrow], vec![right_ctrl], vec![F13]] {
+        let downs: Vec<Command> = keys.iter().map(|k| KeyDown(*k)).collect();
+        assert!(sender.send(&downs));
+        assert!(sender.send(&sender.releases()));
+        let line = |down, k: &Key| format!("{down} {:#x} {} true", k.scan, u8::from(k.extended));
+        let expected: Vec<String> = keys
+            .iter()
+            .map(|k| line("keydown", k))
+            .chain(keys.iter().rev().map(|k| line("keyup", k)))
+            .collect();
+        assert_eq!(window.next(expected.len()), expected);
+    }
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn a_key_that_the_user_holds_is_never_released() {
+    let (window, mut sender) = Window::open_focused();
+    let (_listener, _events) = listen(F6);
+    user_key(CTRL, true);
+    assert!(sender.send(&[KeyDown(CTRL), KeyDown(E)]));
+    assert!(sender.send(&[KeyUp(E), KeyUp(CTRL)]));
+    sleep(ms(50));
+    let still_down = is_down(VK_CONTROL);
+    user_key(CTRL, false);
+    assert!(still_down, "Clickwork released the user's Ctrl");
+    assert!(!is_down(VK_CONTROL));
+    let expected =
+        ["keydown 0x1d 0 false", "keydown 0x12 0 true", "keyup 0x12 0 true", "keyup 0x1d 0 false"];
+    assert_eq!(window.next(4), expected);
+}
+
+// ---- Listening ----
+
+#[test]
+#[ignore = "presses keys"]
+fn the_hotkey_toggles_once_and_other_apps_do_not_see_it() {
+    let (window, mut sender) = Window::open_focused();
+    let (listener, received) = listen(F6);
+    for _ in 0..5 {
+        user_key(F6, true); // held down: Windows repeats it
+    }
+    user_key(F6, false);
+    assert_eq!(events(&received), [Event::Hotkey]);
+    window.assert_silent();
+
+    sleep(ms(300));
+    sender.send(&[KeyDown(F6), KeyUp(F6)]);
+    assert_eq!(events(&received), [], "its own input isn't the hotkey");
+    window.lines.try_iter().count();
+
+    let press = |keys: &[Key]| {
+        keys.iter().for_each(|k| user_key(*k, true));
+        keys.iter().rev().for_each(|k| user_key(*k, false));
+    };
+    press(&[CTRL, F6]);
+    assert_eq!(events(&received), [], "Ctrl+F6 belongs to other apps");
+    assert_eq!(window.next(4).len(), 4);
+    platform::set_running(true);
+    press(&[CTRL, F6]);
+    platform::set_running(false);
+    assert_eq!(events(&received), [Event::Hotkey], "during a run it always stops");
+    assert_eq!(window.next(2).len(), 2);
+
+    listener.set_hotkey(F13);
+    sleep(ms(50));
+    press(&[F6]);
+    assert_eq!(events(&received), []);
+    press(&[F13]);
+    assert_eq!(events(&received), [Event::Hotkey]);
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn choosing_a_key_keeps_it_from_other_apps() {
+    let (window, _sender) = Window::open_focused();
+    let (listener, received) = listen(F6);
+    let shift = Key::new(0x2A);
+    let press = |keys: &[Key]| {
+        keys.iter().for_each(|k| user_key(*k, true));
+        keys.iter().rev().for_each(|k| user_key(*k, false));
+    };
+    let capture = |keys: &[Key]| {
+        listener.capture_key();
+        sleep(ms(50));
+        press(keys);
+        events(&received)
+    };
+    let ctrl_e = Combo { ctrl: true, ..Combo::plain(E) };
+    assert_eq!(capture(&[CTRL, E]), [Event::Captured(ctrl_e)]);
+    assert_eq!(capture(&[shift]), [Event::Captured(Combo::plain(shift))]);
+    assert_eq!(capture(&[F6]), [Event::Captured(Combo::plain(F6))]);
+    window.assert_silent();
+
+    listener.capture_key();
+    listener.cancel();
+    sleep(ms(50));
+    press(&[E]);
+    assert_eq!(events(&received), []);
+    assert_eq!(window.next(2).len(), 2);
+    assert_eq!(platform::key_name(Key::new(0x39)).to_lowercase(), "space");
+}
+
+#[test]
+#[ignore = "moves the mouse"]
+fn picking_a_spot_does_not_click_it() {
+    let (window, mut sender) = Window::open_focused();
+    let (listener, received) = listen(F6);
+    let (x, y) = window.middle;
+    sender.send(&[MoveTo(x, y)]);
+    let click = || {
+        user_mouse(MOUSEEVENTF_LEFTDOWN);
+        user_mouse(MOUSEEVENTF_LEFTUP);
+    };
+    listener.pick_spot();
+    sleep(ms(50));
+    click();
+    assert_eq!(events(&received), [Event::Picked(Some(cursor()))]);
+    window.assert_silent();
+    click();
+    assert_eq!(window.next(2).len(), 2, "afterwards clicks work as usual");
+
+    listener.pick_spot();
+    sleep(ms(50));
+    user_key(Key::new(0x01), true);
+    user_key(Key::new(0x01), false);
+    assert_eq!(events(&received), [Event::Picked(None)]);
+    window.assert_silent();
+}
+
+// ---- Running ----
+
+#[test]
+#[ignore = "moves the mouse"]
+fn a_run_clicks_on_time_and_puts_the_cursor_back() {
+    let window = Window::open(300, 300);
+    let runner = Runner::new(&folder("clicks"), || {}).unwrap();
+    let controls = runner.controls();
+    let before = cursor();
+    let setup = Setup {
+        clicks: 2,
+        interval_ms: 20,
+        fixed_spot: true,
+        spot: window.middle,
+        stop: StopRule::Times,
+        times: 100,
+        ..Setup::default()
+    };
+    let start = Instant::now();
+    controls.start(setup, Duration::ZERO);
+    wait_until("the run ends", || controls.status().end.is_some());
+    let time = start.elapsed();
+    assert_eq!(controls.status().end, Some(End::Finished));
+    assert_eq!(controls.status().count, 100);
+    assert_eq!(cursor(), before);
+    println!("100 double clicks, one per 20 ms: {time:?}");
+    assert!((ms(1980)..ms(2100)).contains(&time), "{time:?}");
+    let (x, y) = window.middle;
+    let lines = window.next(400);
+    assert_eq!(lines.len(), 400);
+    for (i, line) in lines.iter().enumerate() {
+        let side = if i % 2 == 0 { "down" } else { "up" };
+        assert_eq!(*line, format!("{side} left {x} {y} true"), "line {i}");
+    }
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn the_shortest_interval_is_kept_up() {
+    let (window, _sender) = Window::open_focused();
+    let runner = Runner::new(&folder("fast"), || {}).unwrap();
+    let setup = Setup {
+        device: Device::Key,
+        combo: Combo::plain(F13),
+        interval_ms: 1,
+        stop: StopRule::Time,
+        time_ms: 1000,
+        ..Setup::default()
+    };
+    runner.controls().start(setup, Duration::ZERO);
+    wait_until("the run ends", || runner.controls().status().end.is_some());
+    let count = runner.controls().status().count;
+    println!("1 ms: {count} presses in a second");
+    // Windows takes about half a millisecond for each event, so 1,000 is out of reach.
+    assert!(count > 500, "{count}");
+    assert_eq!(window.next(2 * count as usize).len(), 2 * count as usize);
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn stopping_releases_a_held_key() {
+    let (window, _sender) = Window::open_focused();
+    let folder = folder("hold");
+    let runner = Runner::new(&folder, || {}).unwrap();
+    let controls = runner.controls();
+    let hold = Setup {
+        device: Device::Key,
+        combo: Combo { ctrl: true, ..Combo::plain(F13) },
+        action: Action::Hold,
+        ..Setup::default()
+    };
+    controls.arm(Some(hold.clone()));
+    controls.toggle();
+    wait_until("the key is down", || is_down(VK_F13));
+    assert!(folder.join("held.json").exists());
+    controls.toggle();
+    wait_until("the key is up", || !is_down(VK_F13) && !is_down(VK_CONTROL));
+    wait_until("the run ends", || controls.status().state == State::Idle);
+    assert_eq!(controls.status().end, Some(End::Stopped));
+    assert!(!folder.join("held.json").exists());
+
+    controls.start(hold, Duration::ZERO);
+    wait_until("the key is down", || is_down(VK_F13));
+    drop(runner);
+    assert!(!is_down(VK_F13) && !is_down(VK_CONTROL), "closing releases it");
+    assert_eq!(window.next(8).len(), 8);
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn a_countdown_can_be_canceled() {
+    let (window, _sender) = Window::open_focused();
+    let runner = Runner::new(&folder("countdown"), || {}).unwrap();
+    let controls = runner.controls();
+    let setup = Setup { device: Device::Key, combo: Combo::plain(F13), ..Setup::default() };
+    controls.start(setup, ms(400));
+    sleep(ms(100));
+    assert!(matches!(controls.status().state, State::Countdown(_)));
+    controls.toggle();
+    wait_until("it stops", || controls.status().end == Some(End::Stopped));
+    sleep(ms(400));
+    window.assert_silent();
+}
+
+#[test]
+#[ignore = "started by the other tests"]
+fn holding_process() {
+    let Ok(folder) = env::var("CLICKWORK_TEST_HOLD") else { return };
+    let runner = Runner::new(folder.as_ref(), || {}).unwrap();
+    let hold = Setup {
+        device: Device::Key,
+        combo: Combo::plain(F13),
+        action: Action::Hold,
+        ..Setup::default()
+    };
+    runner.controls().start(hold, Duration::ZERO);
+    sleep(ms(20_000));
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn a_key_left_down_by_a_killed_app_is_released_at_the_next_start() {
+    let (_window, _sender) = Window::open_focused();
+    let folder = folder("killed");
+    let mut child = Process::new(env::current_exe().unwrap())
+        .args(["--exact", "holding_process", "--ignored"])
+        .env("CLICKWORK_TEST_HOLD", &folder)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the key is down", || is_down(VK_F13));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(is_down(VK_F13), "a killed app can't release it itself");
+    let _runner = Runner::new(&folder, || {}).unwrap();
+    wait_until("the key is up", || !is_down(VK_F13));
+    assert!(!folder.join("held.json").exists());
+}
+
+#[test]
+#[ignore = "moves the mouse"]
+fn its_own_window_is_never_clicked() {
+    platform::init();
+    let own = std::thread::spawn(|| unsafe {
+        let window = open_window(600, 300);
+        SetTimer(Some(window), 1, 2500, None);
+        let start = Instant::now();
+        pump(|| start.elapsed() > ms(2400));
+        let _ = DestroyWindow(window);
+    });
+    sleep(ms(200));
+    let runner = Runner::new(&folder("own"), || {}).unwrap();
+    let controls = runner.controls();
+    let spot = (600 + SIZE / 2, 300 + SIZE / 2);
+    let setup = Setup { fixed_spot: true, spot, ..Setup::default() };
+    controls.start(setup.clone(), Duration::ZERO);
+    sleep(ms(500));
+    assert_eq!(controls.status().state, State::Waiting(Blocked::OwnWindow));
+    assert_eq!(controls.status().count, 0);
+    controls.stop();
+    wait_until("it stops", || controls.status().state == State::Idle);
+    controls.start(Setup { spot: (-99_999, 5), ..setup }, Duration::ZERO);
+    sleep(ms(200));
+    assert_eq!(controls.status().state, State::Waiting(Blocked::NoScreen));
+    drop(runner);
+    own.join().unwrap();
+}

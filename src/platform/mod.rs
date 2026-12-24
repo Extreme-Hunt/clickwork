@@ -1,0 +1,19 @@
+//! Everything that differs from one operating system to the next.
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
+
+/// Why a press can't be sent right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocked {
+    /// It would land on Clickwork itself.
+    OwnWindow,
+    /// It would land in a program that runs as administrator, and Clickwork doesn't.
+    Admin,
+    /// The fixed spot isn't on any screen.
+    NoScreen,
+    /// Windows takes no input now, for example while it asks for permission.
+    Refused,
+}

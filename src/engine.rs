@@ -1,9 +1,10 @@
 //! Turns a setup and a clock into input commands. All times are counted from the start of the run.
 
 use crate::model::{Action, Button, Device, Key, Setup, StopRule};
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// Remember where the cursor is, then move it.
     MoveTo(i32, i32),
@@ -13,6 +14,16 @@ pub enum Command {
     MouseUp(Button),
     KeyDown(Key),
     KeyUp(Key),
+}
+
+/// The releases that belong to these presses, last one first.
+pub fn releases_of(commands: &[Command]) -> Vec<Command> {
+    let release = |command: &Command| match *command {
+        Command::MouseDown(button) => Some(Command::MouseUp(button)),
+        Command::KeyDown(key) => Some(Command::KeyUp(key)),
+        _ => None,
+    };
+    commands.iter().rev().filter_map(release).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,8 +104,7 @@ impl Engine {
             return Next::Done;
         }
 
-        let after_last = self.last.map_or(Duration::ZERO, |last| last + self.press);
-        let due = if self.step == 0 { after_last.max(self.slot) } else { after_last };
+        let due = self.next_due();
         if now < due {
             return Next::WaitUntil(end.map_or(due, |end| end.min(due)) + self.paused);
         }
@@ -141,14 +151,23 @@ impl Engine {
         }
     }
 
-    /// Whether the next `Send` starts a press. That is the moment to check where it would land.
-    pub fn starts_press(&self) -> bool {
-        !self.done && self.step == 0 && self.releases.is_empty()
+    /// Whether `next` would start a press now. That is the moment to check where it would land.
+    pub fn press_is_due(&self, now: Duration) -> bool {
+        let waiting = self.done || self.paused_since.is_some();
+        !waiting
+            && self.step == 0
+            && self.releases.is_empty()
+            && now.saturating_sub(self.paused) >= self.next_due()
     }
 
     /// Presses so far. A double click is one press.
     pub fn count(&self) -> u64 {
         self.count
+    }
+
+    fn next_due(&self) -> Duration {
+        let after_last = self.last.map_or(Duration::ZERO, |last| last + self.press);
+        if self.step == 0 { after_last.max(self.slot) } else { after_last }
     }
 
     fn slot_after(&self, time: Duration) -> Duration {
@@ -254,8 +273,10 @@ mod tests {
     #[test]
     fn clicks_on_the_beat() {
         let mut engine = Engine::new(setup());
-        assert!(engine.starts_press());
+        assert!(engine.press_is_due(ms(0)));
         assert_eq!(play(&mut engine, 0, 250), [left(0, 20), left(100, 20), left(200, 20)].concat());
+        assert!(!engine.press_is_due(ms(299)));
+        assert!(engine.press_is_due(ms(300)));
         assert_eq!(engine.count(), 3);
     }
 

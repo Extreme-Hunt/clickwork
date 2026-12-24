@@ -1,0 +1,461 @@
+//! Listens for the hotkey in every app, and for the key or spot that someone is choosing.
+//!
+//! Everything runs on one thread of its own, because Windows drops hooks that answer slowly.
+// The one thread_local here is const already, but clippy still asks for it on this toolchain.
+#![allow(clippy::missing_const_for_thread_local)]
+
+use super::{TAG, send, target, virtual_key};
+use crate::model::{Combo, Key};
+use std::{
+    cell::RefCell,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    sync::mpsc,
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification},
+        Threading::{
+            GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        },
+    },
+    UI::{
+        Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
+        WindowsAndMessaging::*,
+    },
+};
+use windows::core::{Result, w};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Hotkey,
+    Captured(Combo),
+    /// `None` if it was canceled.
+    Picked(Option<(i32, i32)>),
+    /// The screen is being locked, or Windows goes to sleep or shuts down.
+    Leaving,
+}
+
+/// Keys that are down because the user pressed them: one bit for each key.
+static HELD: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+const SET_HOTKEY: u32 = WM_APP;
+const CAPTURE: u32 = WM_APP + 1;
+const PICK: u32 = WM_APP + 2;
+const CANCEL: u32 = WM_APP + 3;
+
+const LEFT_CTRL: Key = Key::new(0x1D);
+const RIGHT_CTRL: Key = Key { scan: 0x1D, extended: true };
+const LEFT_SHIFT: Key = Key::new(0x2A);
+const RIGHT_SHIFT: Key = Key::new(0x36);
+const LEFT_ALT: Key = Key::new(0x38);
+const RIGHT_ALT: Key = Key { scan: 0x38, extended: true };
+const LEFT_WIN: Key = Key { scan: 0x5B, extended: true };
+const RIGHT_WIN: Key = Key { scan: 0x5C, extended: true };
+const MODIFIERS: [Key; 8] =
+    [LEFT_CTRL, RIGHT_CTRL, LEFT_SHIFT, RIGHT_SHIFT, LEFT_ALT, RIGHT_ALT, LEFT_WIN, RIGHT_WIN];
+
+/// Longer than the longest delay before Windows repeats a held key.
+const REPEAT: Duration = Duration::from_millis(1100);
+
+/// While running, the hotkey also counts together with Ctrl, Shift, Alt or Win, so that it always
+/// stops the run. Otherwise Ctrl+F6 and the like stay available to other apps.
+pub fn set_running(running: bool) {
+    RUNNING.store(running, Relaxed);
+}
+
+fn bit(key: Key) -> (usize, u64) {
+    let index = usize::from(key.scan & 0xFF) | usize::from(key.extended) << 8;
+    (index / 64, 1 << (index % 64))
+}
+
+pub(super) fn pressed_by_user(key: Key) -> bool {
+    let (word, mask) = bit(key);
+    HELD[word].load(Relaxed) & mask != 0
+}
+
+/// Like `pressed_by_user`, but also asks Windows: the hook misses a release that happens in an
+/// administrator window.
+pub(super) fn user_holds(key: Key) -> bool {
+    let held = pressed_by_user(key);
+    if held && !send::is_down(virtual_key(key)) {
+        set_held(key, false);
+        return false;
+    }
+    held
+}
+
+fn set_held(key: Key, down: bool) {
+    let (word, mask) = bit(key);
+    if down {
+        HELD[word].fetch_or(mask, Relaxed);
+    } else {
+        HELD[word].fetch_and(!mask, Relaxed);
+    }
+}
+
+pub struct Listener {
+    thread_id: u32,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Listener {
+    /// `on_event` is called on the listening thread, and has to return at once.
+    pub fn start(hotkey: Key, on_event: impl Fn(Event) + Send + 'static) -> Result<Self> {
+        let (sender, receiver) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("listener".into())
+            .spawn(move || listen(hotkey, Box::new(on_event), &sender))
+            .map_err(windows::core::Error::from)?;
+        let thread_id =
+            receiver.recv().unwrap_or_else(|_| Err(windows::Win32::Foundation::E_FAIL.into()))?;
+        Ok(Self { thread_id, thread: Some(thread) })
+    }
+
+    pub fn set_hotkey(&self, key: Key) {
+        self.post(SET_HOTKEY, usize::from(key.scan), isize::from(key.extended));
+    }
+
+    /// Reports the next key or combination as `Captured`. No other app sees it.
+    pub fn capture_key(&self) {
+        self.post(CAPTURE, 0, 0);
+    }
+
+    /// Reports the place of the next click as `Picked`. No other app sees the click.
+    pub fn pick_spot(&self) {
+        self.post(PICK, 0, 0);
+    }
+
+    /// Stops choosing a key or a spot, without an event.
+    pub fn cancel(&self) {
+        self.post(CANCEL, 0, 0);
+    }
+
+    fn post(&self, message: u32, wparam: usize, lparam: isize) {
+        let _ =
+            unsafe { PostThreadMessageW(self.thread_id, message, WPARAM(wparam), LPARAM(lparam)) };
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.post(WM_QUIT, 0, 0);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct State {
+    on_event: Box<dyn Fn(Event)>,
+    hotkey: Key,
+    /// When the hotkey last went down, while it is held.
+    hotkey_down: Option<Instant>,
+    /// When the hook last saw the hotkey, so that `WM_HOTKEY` doesn't count it again.
+    hook_saw: Option<Instant>,
+    capturing: bool,
+    /// Keys whose press was kept from other apps, so their release is too.
+    swallowed: Vec<Key>,
+    mouse_hook: Option<HHOOK>,
+    /// The click has been chosen, and its release is still to come.
+    picked: bool,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+fn with_state<T: Default>(action: impl FnOnce(&mut State) -> T) -> T {
+    STATE.with(|state| {
+        state.try_borrow_mut().ok().and_then(|mut s| s.as_mut().map(action)).unwrap_or_default()
+    })
+}
+
+fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result<u32>>) {
+    STATE.set(Some(State {
+        on_event,
+        hotkey,
+        hotkey_down: None,
+        hook_saw: None,
+        capturing: false,
+        swallowed: vec![],
+        mouse_hook: None,
+        picked: false,
+    }));
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) {
+            Ok(hook) => hook,
+            Err(error) => {
+                let _ = ready.send(Err(error));
+                return;
+            }
+        };
+        let window = notice_window();
+        register(hotkey);
+        let _ = ready.send(Ok(GetCurrentThreadId()));
+
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            if !message.hwnd.is_invalid() {
+                DispatchMessageW(&message);
+                continue;
+            }
+            match message.message {
+                WM_HOTKEY => with_state(|state| {
+                    // The hook sees the key first, unless an administrator window is in front.
+                    let handled = state.hook_saw.is_some_and(|t| t.elapsed() < REPEAT / 4);
+                    if !handled && !state.capturing {
+                        state.toggle();
+                    }
+                }),
+                SET_HOTKEY => {
+                    let extended = message.lParam.0 != 0;
+                    let key = Key { scan: message.wParam.0 as u16, extended };
+                    with_state(|state| {
+                        state.hotkey = key;
+                        state.hotkey_down = None;
+                    });
+                    register(key);
+                }
+                CAPTURE => with_state(|state| state.capturing = true),
+                PICK => with_state(State::start_picking),
+                CANCEL => with_state(|state| {
+                    state.capturing = false;
+                    if !state.picked {
+                        state.stop_picking();
+                    }
+                }),
+                _ => {}
+            }
+        }
+        let _ = UnhookWindowsHookEx(hook);
+        with_state(State::stop_picking);
+        let _ = UnregisterHotKey(None, 1);
+        if let Ok(window) = window {
+            let _ = DestroyWindow(window);
+        }
+    }
+    for word in &HELD {
+        word.store(0, Relaxed);
+    }
+}
+
+/// The second way to receive the hotkey. It also works while an administrator window is in front.
+fn register(key: Key) {
+    unsafe {
+        let _ = UnregisterHotKey(None, 1);
+        let _ = RegisterHotKey(None, 1, MOD_NOREPEAT, virtual_key(key).into());
+    }
+}
+
+/// An invisible window, because Windows announces sleep, locking and shutting down to windows only.
+fn notice_window() -> Result<HWND> {
+    unsafe {
+        let instance = GetModuleHandleW(None)?.into();
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(notice),
+            hInstance: instance,
+            lpszClassName: w!("ClickworkNotices"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let name = class.lpszClassName;
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            name,
+            name,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?;
+        let _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+        Ok(window)
+    }
+}
+
+unsafe extern "system" fn notice(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let leaving = match message {
+        WM_WTSSESSION_CHANGE => {
+            matches!(wparam.0 as u32, WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT)
+        }
+        WM_POWERBROADCAST => wparam.0 as u32 == PBT_APMSUSPEND,
+        WM_QUERYENDSESSION => true,
+        _ => false,
+    };
+    if leaving {
+        for word in &HELD {
+            word.store(0, Relaxed);
+        }
+        with_state(|state| (state.on_event)(Event::Leaving));
+    }
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        // Scan codes above 0xFF are made up by Windows, for example the Ctrl that comes with AltGr.
+        if (1..=0xFF).contains(&info.scanCode) {
+            let scan = info.scanCode as u16;
+            // Windows calls the right Shift key extended, but doesn't accept it back that way.
+            let extended = info.flags.0 & LLKHF_EXTENDED.0 != 0 && scan != RIGHT_SHIFT.scan;
+            let key = Key { scan, extended };
+            let ours = info.dwExtraInfo == TAG;
+            if with_state(|state| if ours { state.own_key(key) } else { state.key(key, down) }) {
+                return LRESULT(1);
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        if info.dwExtraInfo != TAG
+            && with_state(|state| state.click(wparam.0 as u32, (info.pt.x, info.pt.y)))
+        {
+            return LRESULT(1);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+impl State {
+    fn toggle(&mut self) {
+        (self.on_event)(Event::Hotkey);
+    }
+
+    /// The hotkey is for the user. When Clickwork sends that key itself, nothing happens.
+    fn own_key(&mut self, key: Key) -> bool {
+        if key == self.hotkey {
+            self.hook_saw = Some(Instant::now());
+        }
+        false
+    }
+
+    /// Handles a key of the user. Returns whether to keep it from other apps.
+    fn key(&mut self, key: Key, down: bool) -> bool {
+        let was_held = pressed_by_user(key);
+        set_held(key, down);
+        if !down {
+            if key == self.hotkey {
+                self.hotkey_down = None;
+            }
+            let Some(at) = self.swallowed.iter().position(|k| *k == key) else { return false };
+            self.swallowed.remove(at);
+            // Ctrl, Shift, Alt or Win by itself counts when it is let go.
+            if self.capturing && MODIFIERS.contains(&key) {
+                self.captured(Combo::plain(key));
+            }
+            return true;
+        }
+        if self.capturing || self.mouse_hook.is_some() {
+            if self.swallowed.contains(&key) {
+                return true;
+            }
+            // Still down from before, such as the Enter that pressed the button.
+            if was_held {
+                return false;
+            }
+        }
+        if self.capturing {
+            self.swallowed.push(key);
+            if !MODIFIERS.contains(&key) {
+                let either = |left, right| pressed_by_user(left) || pressed_by_user(right);
+                self.captured(Combo {
+                    ctrl: either(LEFT_CTRL, RIGHT_CTRL),
+                    shift: either(LEFT_SHIFT, RIGHT_SHIFT),
+                    alt: either(LEFT_ALT, RIGHT_ALT),
+                    win: either(LEFT_WIN, RIGHT_WIN),
+                    key,
+                });
+            }
+            return true;
+        }
+        if self.mouse_hook.is_some() && !self.picked && key == Key::new(0x01) {
+            self.swallowed.push(key);
+            self.stop_picking();
+            (self.on_event)(Event::Picked(None));
+            return true;
+        }
+        if key == self.hotkey {
+            self.hook_saw = Some(Instant::now());
+            let repeated = self.hotkey_down.is_some_and(|time| time.elapsed() < REPEAT);
+            if !repeated {
+                let modified = MODIFIERS.iter().any(|m| *m != key && pressed_by_user(*m));
+                if modified && !RUNNING.load(Relaxed) {
+                    return false;
+                }
+                self.toggle();
+                self.swallowed.push(key);
+            }
+            self.hotkey_down = Some(Instant::now());
+            return true;
+        }
+        self.swallowed.contains(&key)
+    }
+
+    fn captured(&mut self, combo: Combo) {
+        self.capturing = false;
+        (self.on_event)(Event::Captured(combo));
+    }
+
+    /// Handles a mouse event while picking. Returns whether to keep it from other apps.
+    fn click(&mut self, message: u32, at: (i32, i32)) -> bool {
+        match message {
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN if !self.picked => {
+                self.picked = true;
+                // Clicking Clickwork itself or the right button means: never mind.
+                let own = unsafe {
+                    let window =
+                        WindowFromPoint(windows::Win32::Foundation::POINT { x: at.0, y: at.1 });
+                    target::process_of(window) == Some(std::process::id())
+                };
+                let spot = (message == WM_LBUTTONDOWN && !own).then_some(at);
+                (self.on_event)(Event::Picked(spot));
+                true
+            }
+            WM_LBUTTONUP | WM_RBUTTONUP if self.picked => {
+                self.stop_picking();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn start_picking(&mut self) {
+        self.capturing = false;
+        self.picked = false;
+        if self.mouse_hook.is_none() {
+            match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0) } {
+                Ok(hook) => self.mouse_hook = Some(hook),
+                Err(_) => (self.on_event)(Event::Picked(None)),
+            }
+        }
+    }
+
+    fn stop_picking(&mut self) {
+        self.picked = false;
+        if let Some(hook) = self.mouse_hook.take() {
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
+        }
+    }
+}
