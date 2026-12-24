@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<title>Clickwork</title>
+<rect x="0" y="0" width="256" height="256" rx="58" fill="#ffd9df"/>
+<path d="M128 212V222C128 240 176 240 190 220S222 204 230 214" fill="none" stroke="#c94431" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="74" cy="72" r="33" fill="#c94431"/>
+<circle cx="74" cy="72" r="17.5" fill="#ff9fb0"/>
+<circle cx="182" cy="72" r="33" fill="#c94431"/>
+<circle cx="182" cy="72" r="17.5" fill="#ff9fb0"/>
+<rect x="58" y="62" width="140" height="156.8" rx="33.6" fill="#c94431"/>
+<rect x="58" y="62" width="140" height="128.8" rx="33.6" fill="#ff7f6b"/>
+<rect x="121.7" y="62" width="12.6" height="36.4" rx="0" fill="#fff"/>
+<rect x="112.6" y="87.2" width="30.8" height="56" rx="15.4" fill="#fff"/>
+<circle cx="95.8" cy="144.6" r="7.7" fill="#17191c"/>
+<circle cx="160.2" cy="144.6" r="7.7" fill="#17191c"/>
+<path d="M111.2 157.2Q128 172.6 144.8 157.2" fill="none" stroke="#17191c" stroke-width="6.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
