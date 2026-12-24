@@ -207,7 +207,7 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
             }
             match message.message {
                 WM_HOTKEY => with_state(|state| {
-                    // The hook sees the key first, unless an administrator window is in front.
+                    // The hook sees the key first, unless Windows dropped it.
                     let handled = state.hook_saw.is_some_and(|t| t.elapsed() < REPEAT / 4);
                     if !handled && !state.capturing {
                         state.toggle();
@@ -245,7 +245,8 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
     }
 }
 
-/// The second way to receive the hotkey. It also works while an administrator window is in front.
+/// The second way to receive the hotkey, in case Windows drops the hook. Neither works while an
+/// administrator window is in front (tried 2026-12-25), so a run pauses there.
 fn register(key: Key) {
     unsafe {
         let _ = UnregisterHotKey(None, 1);

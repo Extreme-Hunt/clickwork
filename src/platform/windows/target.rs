@@ -18,17 +18,18 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, WindowFromPoint},
 };
 
-/// Remembers the last program it looked at, because looking it up for every click is slow.
+/// Remembers the last programs it looked at, because looking them up for every click is slow.
 pub struct Target {
     own: u32,
     own_admin: bool,
-    last: Option<(u32, bool)>,
+    /// For the window in front, and for the one that is clicked.
+    last: [Option<(u32, bool)>; 2],
 }
 
 impl Default for Target {
     fn default() -> Self {
         let own = unsafe { GetCurrentProcessId() };
-        Self { own, own_admin: is_admin(own), last: None }
+        Self { own, own_admin: is_admin(own), last: [None; 2] }
     }
 }
 
@@ -38,8 +39,9 @@ impl Target {
         if !input_allowed() {
             return Some(Blocked::Refused);
         }
-        let window = match setup.device {
-            Device::Key => unsafe { GetForegroundWindow() },
+        let front = unsafe { GetForegroundWindow() };
+        let under = match setup.device {
+            Device::Key => front,
             Device::Mouse if setup.fixed_spot && !on_screen(setup.spot) => {
                 return Some(Blocked::NoScreen);
             }
@@ -48,25 +50,24 @@ impl Target {
                 unsafe { WindowFromPoint(POINT { x, y }) }
             }
         };
-        let process = process_of(window)?;
-        if process == self.own {
-            Some(Blocked::OwnWindow)
-        } else if !self.own_admin && self.runs_as_admin(process) {
-            Some(Blocked::Admin)
-        } else {
-            None
-        }
+        let front = self.program(0, front);
+        verdict(front, self.program(1, under))
     }
 
-    fn runs_as_admin(&mut self, process: u32) -> bool {
-        match self.last {
+    fn program(&mut self, place: usize, window: HWND) -> Option<Program> {
+        let process = process_of(window)?;
+        if process == self.own {
+            return Some(Program::Own);
+        }
+        let admin = match self.last[place] {
             Some((last, admin)) if last == process => admin,
             _ => {
-                let admin = is_admin(process);
-                self.last = Some((process, admin));
+                let admin = !self.own_admin && is_admin(process);
+                self.last[place] = Some((process, admin));
                 admin
             }
-        }
+        };
+        Some(if admin { Program::Admin } else { Program::Normal })
     }
 }
 
@@ -116,5 +117,41 @@ fn is_admin(process: u32) -> bool {
         );
         let _ = CloseHandle(token);
         result.is_err() || elevation.TokenIsElevated != 0
+    }
+}
+
+/// `front` and `under` are the program in front and the one that the press would reach.
+fn verdict(front: Option<Program>, under: Option<Program>) -> Option<Blocked> {
+    // Windows keeps the hotkey from us there, so a run could not be stopped.
+    if front == Some(Program::Admin) {
+        return Some(Blocked::Admin);
+    }
+    match under? {
+        Program::Own => Some(Blocked::OwnWindow),
+        Program::Admin => Some(Blocked::Admin),
+        Program::Normal => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Program {
+    Own,
+    Admin,
+    Normal,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Program::*, *};
+
+    #[test]
+    fn nothing_is_sent_while_the_hotkey_cannot_be_heard() {
+        for under in [Some(Own), Some(Normal), Some(Admin), None] {
+            assert_eq!(verdict(Some(Admin), under), Some(Blocked::Admin), "{under:?}");
+        }
+        assert_eq!(verdict(Some(Normal), Some(Admin)), Some(Blocked::Admin));
+        assert_eq!(verdict(Some(Normal), Some(Own)), Some(Blocked::OwnWindow));
+        assert_eq!(verdict(Some(Own), Some(Normal)), None);
+        assert_eq!(verdict(None, None), None);
     }
 }

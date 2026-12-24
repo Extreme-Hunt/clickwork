@@ -14,7 +14,7 @@ Work in progress: for Windows 10 and 11 for now, and there is no download yet.
 - **F6** starts and stops in any app, and other apps don't receive it. Choose another key at the bottom of the window.
 - Clickwork releases every key and button when it stops, also when Windows locks or goes to sleep. If it is killed while it holds something, it releases that at the next start.
 - It never clicks or types in its own window, and never releases a key that you are holding.
-- **Programs that run as administrator** ignore input from normal programs. Clickwork then pauses and offers to restart as administrator.
+- **Programs that run as administrator** ignore input from normal programs, and F6 doesn't work while one is in front. Clickwork then pauses and offers to restart as administrator.
 - **Speed:** 1 ms is the shortest interval. Windows itself needs about half a millisecond for each press and release, so expect roughly 700 to 900 per second at most.
 - Programs can see that the input comes from software. Clickwork doesn't hide that. Many online games forbid it.
 - **Settings** are in `%APPDATA%\Clickwork`. Put an empty file called `portable` beside the exe to keep them there instead.

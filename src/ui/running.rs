@@ -91,8 +91,9 @@ fn reason(blocked: Blocked, is_mouse: bool) -> &'static str {
         }
         Blocked::OwnWindow => "Click the window that should get the keys. Then it continues.",
         Blocked::Admin => {
-            "This program runs as administrator, so Windows ignores Clickwork there. It continues in \
-             another program, or after a restart as administrator."
+            "This program runs as administrator. Windows keeps clicks and keys away from it, and the \
+             stop key away from Clickwork. It continues in another program, or after a restart as \
+             administrator."
         }
         Blocked::NoScreen => "The spot isn't on any screen. It continues when that screen is back.",
         Blocked::Refused => "Windows doesn't accept input right now. It continues by itself.",
