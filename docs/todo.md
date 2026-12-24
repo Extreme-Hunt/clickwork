@@ -8,6 +8,6 @@ Design: [Clickwork](plans/2026-12-24-design.md).
 - [x] 3. Sending input
 - [ ] 4. Hotkey and listening
 - [x] 5. Runner and safe stopping
-- [ ] 6. Saved state
+- [x] 6. Saved state
 - [ ] 7. The window
 - [ ] 8. Administrator apps and finish

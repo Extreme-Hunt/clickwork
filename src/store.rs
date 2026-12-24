@@ -1,0 +1,287 @@
+//! Keeps the settings on disk. A save writes a new file and then swaps it in, so that a crash or a
+//! full disk can't damage the old one.
+
+use crate::model::{Key, Setup};
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs, io,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Sender},
+    thread::JoinHandle,
+};
+
+const VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub version: u32,
+    pub setup: Setup,
+    pub hotkey: Key,
+    /// Seconds between clicking Start and the first press.
+    pub countdown: u32,
+    /// Where the window was, in points.
+    pub window: Option<(f32, f32)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            setup: Setup::default(),
+            hotkey: Key::new(0x40),
+            countdown: 3,
+            window: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The file was damaged, so the copy from the save before it is used.
+    Backup,
+    /// Both were damaged. They are kept beside the new file.
+    Reset,
+    /// Saved by a newer version. Nothing is overwritten.
+    Newer,
+}
+
+/// `CLICKWORK_DIR` if set, for tests; beside the exe if there is a file called `portable`; or
+/// `%APPDATA%\Clickwork`.
+pub fn folder() -> PathBuf {
+    let exe = env::current_exe().ok();
+    folder_for(env::var_os("CLICKWORK_DIR"), exe.as_deref(), env::var_os("APPDATA"))
+}
+
+fn folder_for(
+    test: Option<std::ffi::OsString>,
+    exe: Option<&Path>,
+    appdata: Option<std::ffi::OsString>,
+) -> PathBuf {
+    if let Some(test) = test {
+        return test.into();
+    }
+    match exe.and_then(Path::parent) {
+        Some(app) if app.join("portable").exists() => app.into(),
+        _ => PathBuf::from(appdata.unwrap_or_default()).join("Clickwork"),
+    }
+}
+
+const FILE: &str = "settings.json";
+const BACKUP: &str = "settings.old.json";
+
+enum File {
+    Missing,
+    Damaged,
+    Newer,
+    Good(Box<Settings>),
+}
+
+fn read(path: &Path) -> File {
+    #[derive(Deserialize)]
+    struct Header {
+        version: u32,
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return File::Missing,
+        Err(_) => return File::Damaged,
+    };
+    match serde_json::from_slice::<Header>(&bytes) {
+        Ok(header) if header.version > VERSION => File::Newer,
+        Ok(_) => serde_json::from_slice(&bytes).map_or(File::Damaged, |s| File::Good(Box::new(s))),
+        Err(_) => File::Damaged,
+    }
+}
+
+/// Reads the settings. Without a file it returns the defaults.
+pub fn load(folder: &Path) -> (Settings, Option<Notice>) {
+    match read(&folder.join(FILE)) {
+        File::Good(settings) => return (*settings, None),
+        File::Newer => return (Settings::default(), Some(Notice::Newer)),
+        File::Missing if !folder.join(BACKUP).exists() => return (Settings::default(), None),
+        File::Missing | File::Damaged => {}
+    }
+    if let File::Good(settings) = read(&folder.join(BACKUP)) {
+        return (*settings, Some(Notice::Backup));
+    }
+    let _ = fs::copy(folder.join(FILE), folder.join("settings.damaged.json"));
+    (Settings::default(), Some(Notice::Reset))
+}
+
+/// Writes the settings, and keeps the previous file as a backup.
+pub fn save(folder: &Path, settings: &Settings) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let (file, new) = (folder.join(FILE), folder.join("settings.new.json"));
+    let current = read(&file);
+    if matches!(current, File::Newer) {
+        return Err(io::Error::other("the settings were saved by a newer version of Clickwork"));
+    }
+    let mut output = fs::File::create(&new)?;
+    output.write_all(&serde_json::to_vec_pretty(settings)?)?;
+    output.sync_all()?;
+    drop(output);
+    if matches!(current, File::Good(_)) {
+        fs::rename(&file, folder.join(BACKUP))?;
+    }
+    fs::rename(&new, &file)
+}
+
+/// Saves on a thread of its own, so that a slow disk never freezes the window.
+pub struct Saver {
+    sender: Option<Sender<Settings>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Saver {
+    /// `done` is called after every save, with the error if it failed.
+    pub fn start(folder: PathBuf, done: impl Fn(Option<io::Error>) + Send + 'static) -> Self {
+        let (sender, receiver) = mpsc::channel::<Settings>();
+        let thread = std::thread::spawn(move || {
+            while let Ok(mut settings) = receiver.recv() {
+                // Only the newest matters.
+                while let Ok(newer) = receiver.try_recv() {
+                    settings = newer;
+                }
+                done(save(&folder, &settings).err());
+            }
+        });
+        Self { sender: Some(sender), thread: Some(thread) }
+    }
+
+    pub fn save(&self, settings: Settings) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(settings);
+        }
+    }
+}
+
+/// Finishes the last save.
+impl Drop for Saver {
+    fn drop(&mut self) {
+        self.sender = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_folder(name: &str) -> PathBuf {
+        let folder = env::temp_dir().join("clickwork-store").join(name);
+        let _ = fs::remove_dir_all(&folder);
+        folder
+    }
+
+    fn with_interval(interval_ms: u32) -> Settings {
+        let setup = Setup { interval_ms, ..Setup::default() };
+        Settings { setup, window: Some((-40.0, 12.5)), ..Settings::default() }
+    }
+
+    #[test]
+    fn the_first_start_uses_the_defaults() {
+        assert_eq!(load(&test_folder("first")), (Settings::default(), None));
+    }
+
+    #[test]
+    fn everything_comes_back() {
+        let folder = test_folder("round-trip");
+        save(&folder, &with_interval(1)).unwrap();
+        save(&folder, &with_interval(2)).unwrap();
+        assert_eq!(load(&folder), (with_interval(2), None));
+    }
+
+    #[test]
+    fn a_damaged_file_falls_back_to_the_one_before() {
+        let folder = test_folder("damaged");
+        save(&folder, &with_interval(1)).unwrap();
+        save(&folder, &with_interval(2)).unwrap();
+        for damage in [&b""[..], b"{\"version\":1,\"setup\":{\"inter", b"\0\0\0\0", b"[]", b"5"] {
+            fs::write(folder.join("settings.json"), damage).unwrap();
+            assert_eq!(load(&folder), (with_interval(1), Some(Notice::Backup)));
+        }
+        fs::remove_file(folder.join("settings.json")).unwrap();
+        assert_eq!(load(&folder), (with_interval(1), Some(Notice::Backup)));
+    }
+
+    #[test]
+    fn saving_after_damage_does_not_replace_the_good_backup() {
+        let folder = test_folder("keep-backup");
+        save(&folder, &with_interval(1)).unwrap();
+        save(&folder, &with_interval(2)).unwrap();
+        fs::write(folder.join("settings.json"), b"broken").unwrap();
+        save(&folder, &with_interval(3)).unwrap();
+        assert_eq!(load(&folder), (with_interval(3), None));
+        fs::write(folder.join("settings.json"), b"broken").unwrap();
+        assert_eq!(load(&folder), (with_interval(1), Some(Notice::Backup)));
+    }
+
+    #[test]
+    fn two_damaged_files_are_kept_and_reported() {
+        let folder = test_folder("both");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("settings.json"), b"one").unwrap();
+        fs::write(folder.join("settings.old.json"), b"two").unwrap();
+        assert_eq!(load(&folder), (Settings::default(), Some(Notice::Reset)));
+        assert_eq!(fs::read(folder.join("settings.damaged.json")).unwrap(), b"one");
+    }
+
+    #[test]
+    fn a_newer_file_is_never_overwritten() {
+        let folder = test_folder("newer");
+        fs::create_dir_all(&folder).unwrap();
+        let newer = br#"{"version":2,"setup":{"steps":[]}}"#;
+        fs::write(folder.join("settings.json"), newer).unwrap();
+        assert_eq!(load(&folder), (Settings::default(), Some(Notice::Newer)));
+        assert!(save(&folder, &with_interval(1)).is_err());
+        assert_eq!(fs::read(folder.join("settings.json")).unwrap(), newer);
+    }
+
+    #[test]
+    fn missing_fields_get_their_default() {
+        let folder = test_folder("missing");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("settings.json"), br#"{"version":1,"setup":{"interval_ms":7}}"#)
+            .unwrap();
+        let expected = Settings { window: None, ..with_interval(7) };
+        assert_eq!(load(&folder), (expected, None));
+    }
+
+    #[test]
+    fn a_save_that_fails_keeps_the_old_file() {
+        let folder = test_folder("fails");
+        save(&folder, &with_interval(1)).unwrap();
+        // The new file can't be written, as on a full disk: a folder is in its place.
+        fs::create_dir(folder.join("settings.new.json")).unwrap();
+        assert!(save(&folder, &with_interval(2)).is_err());
+        assert_eq!(load(&folder), (with_interval(1), None));
+    }
+
+    #[test]
+    fn a_portable_file_keeps_the_settings_beside_the_app() {
+        let app = test_folder("portable");
+        fs::create_dir_all(&app).unwrap();
+        let exe = app.join("clickwork.exe");
+        let appdata = Some("C:\\AppData".into());
+        let usual = PathBuf::from("C:\\AppData").join("Clickwork");
+        assert_eq!(folder_for(None, Some(&exe), appdata.clone()), usual);
+        fs::write(app.join("portable"), b"").unwrap();
+        assert_eq!(folder_for(None, Some(&exe), appdata.clone()), app);
+        assert_eq!(folder_for(Some("X:\\test".into()), Some(&exe), appdata), Path::new("X:\\test"));
+    }
+
+    #[test]
+    fn closing_finishes_the_last_save() {
+        let folder = test_folder("saver");
+        let saver = Saver::start(folder.clone(), |error| assert!(error.is_none()));
+        for interval in 1..=50 {
+            saver.save(with_interval(interval));
+        }
+        drop(saver);
+        assert_eq!(load(&folder), (with_interval(50), None));
+    }
+}
