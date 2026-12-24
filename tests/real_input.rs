@@ -283,6 +283,21 @@ fn clicks_land_on_the_exact_pixel_of_every_screen() {
 }
 
 #[test]
+#[ignore = "moves the mouse"]
+fn a_click_ends_where_it_began_even_if_the_user_moves_the_mouse() {
+    let window = Window::open(300, 300);
+    let mut sender = Sender::default();
+    let (x, y) = window.middle;
+    sender.send(&[MoveTo(x, y), MouseDown(Button::Left)]);
+    unsafe { SetCursorPos(x + 400, y) }.unwrap();
+    assert!(sender.send(&[MouseUp(Button::Left), MoveBack]));
+    assert_eq!(
+        window.next(2),
+        [format!("down left {x} {y} true"), format!("up left {x} {y} true")]
+    );
+}
+
+#[test]
 #[ignore = "presses keys"]
 fn keys_arrive_in_order_as_physical_keys() {
     let (window, mut sender) = Window::open_focused();

@@ -13,10 +13,17 @@ use windows::Win32::{
 /// "CLWK".
 pub const TAG: usize = 0x434C_574B;
 
+/// A fixed spot, and where the cursor was before.
+#[derive(Clone, Copy)]
+struct Visit {
+    spot: (i32, i32),
+    before: (i32, i32),
+}
+
 /// Releases whatever it still holds when it is dropped, also in a panic.
 #[derive(Default)]
 pub struct Sender {
-    before: Option<(i32, i32)>,
+    visit: Option<Visit>,
     /// What is down because of us.
     down: Vec<Command>,
 }
@@ -27,21 +34,23 @@ impl Sender {
     /// A key or button that the user holds is left alone: it isn't pressed, and never released.
     pub fn send(&mut self, commands: &[Command]) -> bool {
         let mut down = self.down.clone();
-        let mut before = self.before;
+        let mut visit = self.visit;
         let mut inputs = vec![];
         for command in commands {
             match *command {
                 Command::MoveTo(x, y) => {
-                    before = before.or_else(cursor);
+                    let before = visit.map(|v| v.before).or_else(cursor).unwrap_or((x, y));
+                    visit = Some(Visit { spot: (x, y), before });
                     inputs.push(move_to(x, y));
                 }
                 Command::MoveBack => {
-                    if let Some((x, y)) = before.take() {
-                        inputs.push(move_to(x, y));
+                    if let Some(visit) = visit.take() {
+                        inputs.push(move_to(visit.before.0, visit.before.1));
                     }
                 }
                 Command::MouseDown(button) => {
                     if !is_down(button_key(button)) {
+                        inputs.extend(visit.map(|v| move_to(v.spot.0, v.spot.1)));
                         inputs.push(mouse(button, true));
                         down.push(*command);
                     }
@@ -54,6 +63,8 @@ impl Sender {
                 }
                 Command::MouseUp(button) => {
                     if take(&mut down, Command::MouseDown(button)) {
+                        // The user may have moved the mouse meanwhile.
+                        inputs.extend(visit.map(|v| move_to(v.spot.0, v.spot.1)));
                         inputs.push(mouse(button, false));
                     }
                 }
@@ -68,13 +79,13 @@ impl Sender {
             return false;
         }
         self.down = down;
-        self.before = before;
+        self.visit = visit;
         true
     }
 
     /// Whether something is still down because of us.
     pub fn holds_anything(&self) -> bool {
-        !self.down.is_empty() || self.before.is_some()
+        !self.down.is_empty() || self.visit.is_some()
     }
 
     /// What releases everything that is down because of us.
