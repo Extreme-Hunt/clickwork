@@ -42,11 +42,12 @@ impl Target {
         let front = unsafe { GetForegroundWindow() };
         let under = match setup.device {
             Device::Key => front,
-            Device::Mouse if setup.fixed_spot && !on_screen(setup.spot) => {
-                return Some(Blocked::NoScreen);
-            }
             Device::Mouse => {
-                let (x, y) = if setup.fixed_spot { setup.spot } else { send::cursor()? };
+                let (x, y) = match setup.place() {
+                    Some(spot) if !on_screen(spot) => return Some(Blocked::NoScreen),
+                    Some(spot) => spot,
+                    None => send::cursor()?,
+                };
                 unsafe { WindowFromPoint(POINT { x, y }) }
             }
         };

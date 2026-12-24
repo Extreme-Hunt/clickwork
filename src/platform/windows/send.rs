@@ -1,9 +1,9 @@
 //! Sends clicks and keys. Everything carries `TAG`, so that Clickwork recognizes its own input.
 
-use super::{NUM_LOCK, PAUSE, listen, virtual_key};
+use super::{NUM_LOCK, PAUSE, key_is_down, listen, virtual_key};
 use crate::{
     engine::{Command, releases_of},
-    model::{Button, Key},
+    model::{Button, Device, Key, Setup},
 };
 use windows::Win32::{
     Foundation::POINT,
@@ -83,6 +83,29 @@ impl Sender {
         true
     }
 
+    /// Whether the user is holding what this setup presses.
+    pub fn in_use(&self, setup: &Setup) -> bool {
+        match setup.device {
+            Device::Mouse => {
+                let ours = self.down.contains(&Command::MouseDown(setup.button));
+                !ours && is_down(button_key(setup.button))
+            }
+            Device::Key => {
+                let ours = self.down.contains(&Command::KeyDown(setup.combo.key));
+                !ours && listen::user_holds(setup.combo.key)
+            }
+        }
+    }
+
+    /// Whether something that we hold was let go by a tap of the user.
+    pub fn lost(&self) -> bool {
+        self.down.iter().any(|command| match *command {
+            Command::MouseDown(button) => !is_down(button_key(button)),
+            Command::KeyDown(key) => !key_is_down(key),
+            _ => false,
+        })
+    }
+
     /// Whether something is still down because of us.
     pub fn holds_anything(&self) -> bool {
         !self.down.is_empty() || self.visit.is_some()
@@ -101,7 +124,7 @@ impl Sender {
             .iter()
             .filter_map(|command| match *command {
                 Command::MouseUp(b) if is_down(button_key(b)) => Some(mouse(b, false)),
-                Command::KeyUp(k) if is_down(virtual_key(k)) && !listen::pressed_by_user(k) => {
+                Command::KeyUp(k) if key_is_down(k) && !listen::pressed_by_user(k) => {
                     Some(keyboard(k, false))
                 }
                 _ => None,

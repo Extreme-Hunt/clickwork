@@ -113,7 +113,9 @@ fn a_spot_is_asked_for_and_a_missing_one_refused() {
     let mut harness = open();
     click(&mut harness, "Fixed spot");
     assert_eq!(harness.state().acts, [Act::Choose(Choosing::Spot)]);
-    harness.state_mut().view.settings.setup.spot = (-90_000, 10);
+    harness.get_by_label("Pick a spot first.");
+    assert!(harness.state().view.ready().is_none(), "canceled, so there is no spot");
+    harness.state_mut().view.settings.setup.spot = Some((-90_000, 10));
     harness.run_steps(2);
     harness.get_by_label("This spot isn't on any screen. Pick another one.");
     assert!(harness.state().view.ready().is_none());
@@ -167,6 +169,7 @@ fn a_run_can_always_be_stopped_and_says_what_is_in_the_way() {
         (State::Waiting(Blocked::Admin), "Restart as administrator", "Stop (F6)"),
         (State::Waiting(Blocked::NoScreen), "Paused", "Stop (F6)"),
         (State::Waiting(Blocked::Refused), "Paused", "Stop (F6)"),
+        (State::Waiting(Blocked::InUse), "Paused", "Stop (F6)"),
     ];
     for (state, text, stop) in states {
         harness.state_mut().view.status = Status { state, count: 1284, end: None };
@@ -198,7 +201,7 @@ fn nothing_is_wider_than_the_window() {
                 stop,
                 combo: long,
                 fixed_spot: true,
-                spot: (-90_000, 10),
+                spot: Some((-90_000, 10)),
                 interval_ms: u32::MAX,
                 times: u32::MAX,
                 time_ms: u32::MAX,

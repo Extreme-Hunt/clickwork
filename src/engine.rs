@@ -151,13 +151,10 @@ impl Engine {
         }
     }
 
-    /// Whether `next` would start a press now. That is the moment to check where it would land.
+    /// Whether `next` would press something now. That is the moment to check where it would land.
     pub fn press_is_due(&self, now: Duration) -> bool {
         let waiting = self.done || self.paused_since.is_some();
-        !waiting
-            && self.step == 0
-            && self.releases.is_empty()
-            && now.saturating_sub(self.paused) >= self.next_due()
+        !waiting && self.releases.is_empty() && now.saturating_sub(self.paused) >= self.next_due()
     }
 
     /// Presses so far. A double click is one press.
@@ -179,9 +176,11 @@ impl Engine {
         let mut commands = vec![];
         match self.setup.device {
             Device::Mouse => {
-                if self.setup.fixed_spot && !self.moved {
+                if let Some((x, y)) = self.setup.place()
+                    && !self.moved
+                {
                     self.moved = true;
-                    commands.push(Command::MoveTo(self.setup.spot.0, self.setup.spot.1));
+                    commands.push(Command::MoveTo(x, y));
                 }
                 commands.push(Command::MouseDown(self.setup.button));
                 self.releases = vec![Command::MouseUp(self.setup.button)];
@@ -308,6 +307,14 @@ mod tests {
     }
 
     #[test]
+    fn every_click_of_a_double_click_can_be_checked() {
+        let mut engine = Engine::new(Setup { clicks: 2, ..setup() });
+        play(&mut engine, 0, 30);
+        assert!(!engine.press_is_due(ms(39)));
+        assert!(engine.press_is_due(ms(40)));
+    }
+
+    #[test]
     fn a_combination_is_released_in_reverse() {
         let combo = Combo { ctrl: true, ..Combo::plain(E) };
         let mut engine = Engine::new(Setup {
@@ -324,7 +331,7 @@ mod tests {
     #[test]
     fn a_fixed_spot_is_visited_and_left_again() {
         let mut engine =
-            Engine::new(Setup { fixed_spot: true, spot: (-5, 7), clicks: 2, ..setup() });
+            Engine::new(Setup { fixed_spot: true, spot: Some((-5, 7)), clicks: 2, ..setup() });
         let expected = [
             (0, vec![MoveTo(-5, 7), MouseDown(Button::Left)]),
             (20, vec![MouseUp(Button::Left)]),
@@ -429,6 +436,7 @@ mod tests {
                                     interval_ms,
                                     combo: modifiers,
                                     fixed_spot: true,
+                                    spot: Some((1, 2)),
                                     ..setup()
                                 });
                                 let mut sent = all(play(&mut engine, 0, end));

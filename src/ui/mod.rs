@@ -7,7 +7,7 @@ pub mod theme;
 mod widgets;
 
 use crate::{
-    model::{Device, Problem, Setup, fits_hotkey, parse_number},
+    model::{Problem, Setup, fits_hotkey, parse_number},
     platform::{key_name, on_screen},
     runner::{State, Status},
     store::Settings,
@@ -116,8 +116,7 @@ impl View {
     }
 
     fn spot_is_gone(&self) -> bool {
-        let setup = &self.settings.setup;
-        setup.device == Device::Mouse && setup.fixed_spot && !on_screen(setup.spot)
+        self.settings.setup.place().is_some_and(|spot| !on_screen(spot))
     }
 
     fn has(&self, problem: Problem) -> bool {

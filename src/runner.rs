@@ -2,8 +2,8 @@
 //! releases everything it holds however the run ends.
 
 use crate::{
-    engine::{Command, Engine, Next, releases_of},
-    model::{Action, Setup},
+    engine::{Command, Engine, Next},
+    model::{Action, Device, Setup},
     platform::{Alarm, Blocked, Clock, Sender, Target, set_running},
 };
 use std::{
@@ -20,7 +20,7 @@ use std::{
 
 /// How often to look again while something is in the way.
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
-/// Presses from this length on are watched while they last, and noted on disk.
+/// Presses from this length on are watched while they last.
 const LONG_PRESS: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,18 +210,17 @@ impl Worker {
                 let end = catch_unwind(AssertUnwindSafe(|| self.run(setup, delay)))
                     .unwrap_or(End::Crashed);
                 self.release(&last_setup);
+                self.remove_note();
                 set_running(false);
                 // Idle has to be visible before the next run can begin.
                 self.set_state(State::Idle, Some(end));
                 lock(&self.shared.order).active = false;
                 (self.shared.changed)();
             } else if quit {
-                if self.sender.holds_anything() {
-                    self.write_note(&self.sender.releases());
-                }
                 return;
             } else if self.sender.holds_anything() {
                 self.release(&last_setup);
+                self.remove_note();
                 self.clock.wait(LOOK_AGAIN);
             } else {
                 self.clock.wait_for_alarm();
@@ -232,6 +231,7 @@ impl Worker {
     fn run(&mut self, setup: Setup, delay: Duration) -> End {
         let start = Instant::now() + delay;
         lock(&self.shared.status).count = 0;
+        set_running(true);
         if !delay.is_zero() {
             self.set_state(State::Countdown(start), None);
             while let Some(left) = start.checked_duration_since(Instant::now()) {
@@ -241,10 +241,11 @@ impl Worker {
                 self.clock.wait(left);
             }
         }
-        set_running(true);
+        self.write_note(&releases(&setup));
         self.set_state(State::Running, None);
 
-        let long = setup.action == Action::Hold || setup.press_length() >= LONG_PRESS;
+        let hold = setup.action == Action::Hold;
+        let long = hold || setup.press_length() >= LONG_PRESS;
         let mut engine = Engine::new(setup.clone());
         let mut waiting = false;
         loop {
@@ -255,7 +256,8 @@ impl Worker {
             let now = start.elapsed();
             let watching = long && self.sender.holds_anything();
             if waiting || watching || engine.press_is_due(now) {
-                if let Some(blocked) = self.target.blocked(&setup) {
+                let in_use = || self.sender.in_use(&setup).then_some(Blocked::InUse);
+                if let Some(blocked) = self.target.blocked(&setup).or_else(in_use) {
                     if !waiting {
                         waiting = true;
                         engine.pause(now);
@@ -265,7 +267,11 @@ impl Worker {
                     self.clock.wait(LOOK_AGAIN);
                     continue;
                 }
-                if waiting {
+                let lost = hold && !waiting && self.sender.lost();
+                if lost {
+                    engine.pause(now);
+                }
+                if waiting || lost {
                     waiting = false;
                     self.release(&setup);
                     engine.resume(now);
@@ -280,9 +286,6 @@ impl Worker {
                     if !presses {
                         self.send_releases(&setup, &commands);
                         continue;
-                    }
-                    if long {
-                        self.write_note(&releases_of(&commands));
                     }
                     if self.sender.send(&commands) {
                         lock(&self.shared.status).count = engine.count();
@@ -316,7 +319,13 @@ impl Worker {
     /// report input that an administrator window ignored, so that has to be checked first.
     fn send_releases(&mut self, setup: &Setup, commands: &[Command]) {
         let ignored = matches!(self.target.blocked(setup), Some(Blocked::Admin | Blocked::Refused));
-        if !ignored && self.sender.send(commands) && self.noted && !self.sender.holds_anything() {
+        if !ignored {
+            self.sender.send(commands);
+        }
+    }
+
+    fn remove_note(&mut self) {
+        if self.noted && !self.sender.holds_anything() {
             let _ = fs::remove_file(&self.note);
             self.noted = false;
         }
@@ -337,5 +346,13 @@ impl Worker {
             drop(status);
             (self.shared.changed)();
         }
+    }
+}
+
+/// Everything that a run of this setup can leave down.
+fn releases(setup: &Setup) -> Vec<Command> {
+    match setup.device {
+        Device::Mouse => vec![Command::MouseUp(setup.button)],
+        Device::Key => setup.combo.keys().into_iter().rev().map(Command::KeyUp).collect(),
     }
 }

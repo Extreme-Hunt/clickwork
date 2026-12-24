@@ -96,6 +96,7 @@ fn reason(blocked: Blocked, is_mouse: bool) -> &'static str {
              administrator."
         }
         Blocked::NoScreen => "The spot isn't on any screen. It continues when that screen is back.",
+        Blocked::InUse => "You are holding this one yourself. It continues when you let go.",
         Blocked::Refused => "Windows doesn't accept input right now. It continues by itself.",
     }
 }

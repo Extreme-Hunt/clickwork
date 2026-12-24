@@ -4,7 +4,7 @@
 // The one thread_local here is const already, but clippy still asks for it on this toolchain.
 #![allow(clippy::missing_const_for_thread_local)]
 
-use super::{TAG, send, target, virtual_key};
+use super::{TAG, key_is_down, target, virtual_key};
 use crate::model::{Combo, Key};
 use std::{
     cell::RefCell,
@@ -82,7 +82,7 @@ pub(super) fn pressed_by_user(key: Key) -> bool {
 /// administrator window.
 pub(super) fn user_holds(key: Key) -> bool {
     let held = pressed_by_user(key);
-    if held && !send::is_down(virtual_key(key)) {
+    if held && !key_is_down(key) {
         set_held(key, false);
         return false;
     }
@@ -380,7 +380,9 @@ impl State {
         if self.capturing {
             self.swallowed.push(key);
             if !MODIFIERS.contains(&key) {
-                let either = |left, right| pressed_by_user(left) || pressed_by_user(right);
+                // Windows doesn't know about the keys that were kept from it.
+                let held = |key| self.swallowed.contains(&key) || user_holds(key);
+                let either = |left, right| held(left) || held(right);
                 self.captured(Combo {
                     ctrl: either(LEFT_CTRL, RIGHT_CTRL),
                     shift: either(LEFT_SHIFT, RIGHT_SHIFT),
@@ -401,7 +403,7 @@ impl State {
             self.hook_saw = Some(Instant::now());
             let repeated = self.hotkey_down.is_some_and(|time| time.elapsed() < REPEAT);
             if !repeated {
-                let modified = MODIFIERS.iter().any(|m| *m != key && pressed_by_user(*m));
+                let modified = MODIFIERS.iter().any(|m| user_holds(*m));
                 if modified && !RUNNING.load(Relaxed) {
                     return false;
                 }

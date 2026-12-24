@@ -85,7 +85,7 @@ pub struct Setup {
     pub interval_ms: u32,
     pub press_ms: u32,
     pub fixed_spot: bool,
-    pub spot: (i32, i32),
+    pub spot: Option<(i32, i32)>,
     pub stop: StopRule,
     pub times: u32,
     pub time_ms: u32,
@@ -102,7 +102,7 @@ impl Default for Setup {
             interval_ms: 100,
             press_ms: 20,
             fixed_spot: false,
-            spot: (0, 0),
+            spot: None,
             stop: StopRule::Hotkey,
             times: 100,
             time_ms: 60_000,
@@ -120,6 +120,7 @@ pub enum Problem {
     /// "A number of times" says nothing about something that is held down once.
     HoldTimes,
     HotkeyInUse,
+    NoSpot,
 }
 
 impl Problem {
@@ -132,6 +133,7 @@ impl Problem {
             Problem::Clicks => "Choose single, double or triple.",
             Problem::HoldTimes => "Holding happens once. Stop it with the hotkey or after a time.",
             Problem::HotkeyInUse => "This key starts and stops Clickwork. Choose another key.",
+            Problem::NoSpot => "Pick a spot first.",
         }
     }
 }
@@ -149,6 +151,8 @@ impl Setup {
         check(!repeats || self.interval_ms > 0, Problem::Interval);
         check(!repeats || self.press_ms > 0, Problem::PressLength);
         check(self.device != Device::Mouse || (1..=3).contains(&self.clicks), Problem::Clicks);
+        let is_mouse = self.device == Device::Mouse;
+        check(!is_mouse || !self.fixed_spot || self.spot.is_some(), Problem::NoSpot);
         check(self.device != Device::Key || self.combo.key != hotkey, Problem::HotkeyInUse);
         match self.stop {
             StopRule::Hotkey => {}
@@ -157,6 +161,11 @@ impl Setup {
             StopRule::Time => check(self.time_ms > 0, Problem::Time),
         }
         problems
+    }
+
+    /// The fixed spot, if the clicks go to one.
+    pub fn place(&self) -> Option<(i32, i32)> {
+        self.spot.filter(|_| self.fixed_spot && self.device == Device::Mouse)
     }
 
     pub fn clicks_per_press(&self) -> u32 {
@@ -173,7 +182,12 @@ impl Setup {
 
 /// A number typed by hand. An empty field and anything that isn't a whole number from 1 up is `None`.
 pub fn parse_number(text: &str) -> Option<u32> {
-    let digits: String = text.chars().filter(|c| *c != ',' && !c.is_whitespace()).collect();
+    let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    // Commas only between thousands: "2,5" is not 25.
+    if digits.split(',').skip(1).any(|group| group.len() != 3) || digits.starts_with(',') {
+        return None;
+    }
+    let digits = digits.replace(',', "");
     digits.parse().ok().filter(|number| *number > 0)
 }
 
@@ -212,13 +226,8 @@ pub fn time(ms: u64) -> String {
 /// Whether a key can start and stop Clickwork. It is taken from all other apps, so keys that
 /// people type with are refused.
 pub fn fits_hotkey(key: Key) -> bool {
-    if key.extended {
-        // Insert, Home, Page Up, Delete, End, Page Down
-        matches!(key.scan, 0x52 | 0x47 | 0x49 | 0x53 | 0x4F | 0x51)
-    } else {
-        // F1 to F24, Pause, Scroll Lock
-        matches!(key.scan, 0x3B..=0x46 | 0x57 | 0x58 | 0x64..=0x6E | 0x76)
-    }
+    // F1 to F24, Pause, Scroll Lock. Not Home and the like: Windows mixes them up with the numpad.
+    !key.extended && matches!(key.scan, 0x3B..=0x46 | 0x57 | 0x58 | 0x64..=0x6E | 0x76)
 }
 
 fn one_decimal(number: f64) -> String {
@@ -265,6 +274,14 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_spot_has_to_be_picked_first() {
+        let setup = Setup { fixed_spot: true, ..Setup::default() };
+        assert_eq!(setup.problems(F6), [Problem::NoSpot]);
+        assert_eq!(Setup { device: Device::Key, ..setup.clone() }.problems(F6), []);
+        assert_eq!(Setup { spot: Some((0, 0)), ..setup }.problems(F6), []);
+    }
+
+    #[test]
     fn a_damaged_click_count_is_refused() {
         assert_eq!(Setup { clicks: 0, ..Setup::default() }.problems(F6), [Problem::Clicks]);
         assert_eq!(Setup { clicks: 9, ..Setup::default() }.problems(F6), [Problem::Clicks]);
@@ -284,7 +301,9 @@ mod tests {
     fn typed_numbers() {
         assert_eq!(parse_number(" 300,000 "), Some(300_000));
         assert_eq!(parse_number("300 000"), Some(300_000));
-        for bad in ["", " ", "0", "-5", "1.5", "abc", "99999999999", ","] {
+        for bad in
+            ["", " ", "0", "-5", "1.5", "2,5", "1,00", ",5", "1,0000", "abc", "99999999999", ","]
+        {
             assert_eq!(parse_number(bad), None, "{bad:?}");
         }
     }
@@ -305,8 +324,9 @@ mod tests {
 
     #[test]
     fn keys_for_typing_are_no_hotkey() {
-        let arrow = Key { scan: 0x4B, extended: true };
-        for typing in [Key::new(0x12), Key::new(0x39), Key::new(0x1C), Key::new(0x1D), arrow] {
+        // Windows can't tell Home from the 7 on the numpad here.
+        let home = Key { scan: 0x47, extended: true };
+        for typing in [Key::new(0x12), Key::new(0x39), Key::new(0x1C), Key::new(0x1D), home] {
             assert!(!fits_hotkey(typing), "{typing:?}");
         }
         assert!(fits_hotkey(F6) && fits_hotkey(Key::new(0x58)));

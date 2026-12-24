@@ -159,7 +159,7 @@ impl App {
                     }
                 }
                 (Event::Picked(Some(spot)), Some(Choosing::Spot)) => {
-                    self.view.settings.setup.spot = spot;
+                    self.view.settings.setup.spot = Some(spot);
                 }
                 _ => {}
             }
@@ -255,7 +255,8 @@ impl eframe::App for App {
         } else {
             ctx.request_repaint_after(FRAME);
         }
-        let ready = self.view.ready().cloned();
+        // The hotkey does nothing while something is being chosen.
+        let ready = self.view.ready().filter(|_| self.view.choosing.is_none()).cloned();
         if ready != self.armed {
             self.controls.arm(ready.clone());
             self.armed = ready;

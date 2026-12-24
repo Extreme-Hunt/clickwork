@@ -447,7 +447,7 @@ fn a_run_clicks_on_time_and_puts_the_cursor_back() {
         clicks: 2,
         interval_ms: 20,
         fixed_spot: true,
-        spot: window.middle,
+        spot: Some(window.middle),
         stop: StopRule::Times,
         times: 100,
         ..Setup::default()
@@ -587,7 +587,7 @@ fn its_own_window_is_never_clicked() {
     sleep(ms(200));
     let runner = Runner::new(&folder("own"), || {}).unwrap();
     let controls = runner.controls();
-    let spot = (600 + SIZE / 2, 300 + SIZE / 2);
+    let spot = Some((600 + SIZE / 2, 300 + SIZE / 2));
     let setup = Setup { fixed_spot: true, spot, ..Setup::default() };
     controls.start(setup.clone(), Duration::ZERO);
     sleep(ms(500));
@@ -595,11 +595,77 @@ fn its_own_window_is_never_clicked() {
     assert_eq!(controls.status().count, 0);
     controls.stop();
     wait_until("it stops", || controls.status().state == State::Idle);
-    controls.start(Setup { spot: (-99_999, 5), ..setup }, Duration::ZERO);
+    controls.start(Setup { spot: Some((-99_999, 5)), ..setup }, Duration::ZERO);
     sleep(ms(200));
     assert_eq!(controls.status().state, State::Waiting(Blocked::NoScreen));
     drop(runner);
     own.join().unwrap();
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn a_hold_waits_for_the_user_and_comes_back_after_a_tap() {
+    let (_window, _sender) = Window::open_focused();
+    let (_listener, _events) = listen(F6);
+    let folder = folder("in-use");
+    let runner = Runner::new(&folder, || {}).unwrap();
+    let controls = runner.controls();
+    let hold = Setup {
+        device: Device::Key,
+        combo: Combo::plain(F13),
+        action: Action::Hold,
+        ..Setup::default()
+    };
+    user_key(F13, true);
+    controls.start(hold, Duration::ZERO);
+    wait_until("it waits", || controls.status().state == State::Waiting(Blocked::InUse));
+    user_key(F13, false);
+    wait_until("the hold starts", || is_down(VK_F13));
+    wait_until("it runs", || controls.status().state == State::Running);
+
+    user_key(F13, true);
+    user_key(F13, false);
+    sleep(ms(200));
+    assert!(is_down(VK_F13), "the hold went on after the tap");
+    controls.stop();
+    wait_until("the key is up", || !is_down(VK_F13));
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn short_presses_and_numpad_keys_are_released_after_a_kill_too() {
+    let (_window, mut sender) = Window::open_focused();
+    let folder = folder("short");
+    let runner = Runner::new(&folder, || {}).unwrap();
+    let setup = Setup { device: Device::Key, combo: Combo::plain(F13), ..Setup::default() };
+    runner.controls().start(setup, Duration::ZERO);
+    wait_until("it runs", || runner.controls().status().count > 1);
+    assert!(folder.join("held.json").exists(), "short presses are noted as well");
+    drop(runner);
+    assert!(!folder.join("held.json").exists());
+
+    let seven = Key::new(0x47);
+    assert!(sender.send(&[KeyDown(seven)]));
+    sleep(ms(30));
+    assert!(is_down(VK_NUMPAD7) || is_down(VK_HOME));
+    Sender::release_leftovers(&[KeyUp(seven)]);
+    sleep(ms(30));
+    assert!(!is_down(VK_NUMPAD7) && !is_down(VK_HOME));
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn the_hotkey_works_after_a_release_that_was_missed() {
+    let (_window, _sender) = Window::open_focused();
+    let (_listener, received) = listen(F6);
+    user_key(CTRL, true);
+    // Released where Clickwork couldn't see it, as in an administrator window.
+    let flags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+    let ki = KEYBDINPUT { wScan: 0x1D, dwFlags: flags, dwExtraInfo: TAG, ..Default::default() };
+    send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } });
+    user_key(F6, true);
+    user_key(F6, false);
+    assert_eq!(events(&received), [Event::Hotkey]);
 }
 
 /// The app itself, from its settings file to its exit.
@@ -645,5 +711,5 @@ fn the_app_starts_with_the_hotkey_and_closes_cleanly() {
     }
     assert!(first.wait().unwrap().success());
     let (saved, notice) = clickwork::store::load(&folder);
-    assert_eq!((saved.setup.spot, saved.setup.interval_ms, notice), ((x, y), 20, None));
+    assert_eq!((saved.setup.spot, saved.setup.interval_ms, notice), (Some((x, y)), 20, None));
 }

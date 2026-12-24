@@ -42,6 +42,17 @@ pub fn key_name(key: Key) -> String {
 const PAUSE: Key = Key::new(0x45);
 const NUM_LOCK: Key = Key { scan: 0x45, extended: true };
 
+/// Whether a key is down, whoever pressed it.
+fn key_is_down(key: Key) -> bool {
+    // With Num Lock on, Windows has another code for the numpad keys.
+    let digits = [0x67, 0x68, 0x69, 0, 0x64, 0x65, 0x66, 0, 0x61, 0x62, 0x63, 0x60, 0x6E];
+    let digit = match key.scan {
+        0x47..=0x53 if !key.extended => digits[usize::from(key.scan - 0x47)],
+        _ => 0,
+    };
+    send::is_down(virtual_key(key)) || digit != 0 && send::is_down(digit)
+}
+
 fn virtual_key(key: Key) -> u16 {
     use windows::Win32::UI::Input::KeyboardAndMouse::{VK_NUMLOCK, VK_PAUSE};
     match key {

@@ -186,25 +186,28 @@ impl View {
         });
         let setup = &self.settings.setup;
         // There is no spot yet the first time.
-        if setup.fixed_spot && !was_fixed && setup.spot == (0, 0) {
+        if setup.fixed_spot && !was_fixed && setup.spot.is_none() {
             acts.push(Act::Choose(Choosing::Spot));
         }
         if !setup.fixed_spot {
             return;
         }
         let picking = self.choosing == Some(Choosing::Spot);
-        let (x, y) = setup.spot;
+        let spot = setup.spot;
         row(ui, "", |ui| {
             let name = if picking { "Cancel" } else { "Pick on screen" };
             if button(ui, name).clicked() {
                 acts.push(choose(Choosing::Spot, picking));
             }
-            ui.label(if picking {
-                "Click the spot, or press Esc.".to_owned()
-            } else {
-                format!("x {x}, y {y}")
-            });
+            if picking {
+                ui.label("Click the spot, or press Esc.");
+            } else if let Some((x, y)) = spot {
+                ui.label(format!("x {x}, y {y}"));
+            }
         });
+        if self.has(Problem::NoSpot) && !picking {
+            problem(ui, Problem::NoSpot.text());
+        }
         if self.spot_is_gone() && !picking {
             problem(ui, "This spot isn't on any screen. Pick another one.");
         }
@@ -215,6 +218,9 @@ impl View {
         if let Some(end) = self.status.end {
             let count = crate::model::grouped(self.status.count);
             ui.label(match end {
+                End::Finished | End::Stopped if self.settings.setup.action == Action::Hold => {
+                    "Stopped. Everything was released.".to_owned()
+                }
                 End::Finished => format!("Finished. Pressed {count} times."),
                 End::Stopped => format!("Stopped. Pressed {count} times."),
                 End::Left => format!(
@@ -294,8 +300,7 @@ impl View {
             });
         });
         if self.hotkey_refused {
-            let text =
-                "That key is needed for typing. Choose F1 to F24, Pause, Insert or the like.";
+            let text = "That key is needed for typing. Choose F1 to F24, Pause or Scroll Lock.";
             ui.label(RichText::new(text).color(palette(ui).error));
         }
     }

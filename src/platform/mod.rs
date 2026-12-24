@@ -14,6 +14,8 @@ pub enum Blocked {
     Admin,
     /// The fixed spot isn't on any screen.
     NoScreen,
+    /// The user is holding that key or button.
+    InUse,
     /// Windows takes no input now, for example while it asks for permission.
     Refused,
 }
