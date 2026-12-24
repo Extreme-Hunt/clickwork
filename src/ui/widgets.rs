@@ -1,0 +1,179 @@
+//! Controls that look like keys, and the rows they are in.
+
+use super::theme::{self, ON_ACTION, bold, focus_ring, key_cap, palette};
+use eframe::egui::{
+    Align, Align2, Button, Color32, FontId, Id, Layout, Rect, Response, RichText, Sense, Stroke,
+    TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, accesskit::Role,
+    pos2, vec2,
+};
+
+pub const ROW: f32 = 36.0;
+const LABEL: f32 = 78.0;
+
+/// A label with its controls beside it. The controls of all rows start at the same place.
+pub fn row<T>(ui: &mut Ui, label: &str, controls: impl FnOnce(&mut Ui) -> T) -> T {
+    wide_row(ui, label, LABEL, controls)
+}
+
+pub fn wide_row<T>(ui: &mut Ui, label: &str, width: f32, controls: impl FnOnce(&mut Ui) -> T) -> T {
+    ui.horizontal(|ui| {
+        let (area, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
+        let layout = Layout::left_to_right(Align::Center);
+        ui.new_child(UiBuilder::new().max_rect(area).layout(layout)).label(label);
+        controls(ui)
+    })
+    .inner
+}
+
+/// What is wrong with the row above.
+pub fn problem(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(LABEL + ui.spacing().item_spacing.x);
+        ui.label(RichText::new(text).color(palette(ui).error));
+    });
+}
+
+/// Options beside each other, one of which is chosen.
+pub fn choices<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) {
+    let colors = palette(ui);
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    ui.painter().rect_filled(area, 9, colors.track);
+    let width = area.width() / options.len() as f32;
+    for (i, (value, name)) in options.iter().enumerate() {
+        let left = area.left() + width * i as f32;
+        let cell = Rect::from_min_size(pos2(left, area.top()), vec2(width, ROW)).shrink(3.0);
+        let response = ui.interact(cell, Id::unique(name), Sense::click());
+        let selected = *current == *value;
+        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, *name));
+        if response.clicked() {
+            *current = *value;
+        }
+        let ink = if selected {
+            ui.painter().rect_filled(cell, 7, colors.action);
+            ON_ACTION
+        } else {
+            if response.hovered() {
+                ui.painter().rect_filled(cell, 7, colors.control);
+            }
+            colors.text
+        };
+        let font = if selected { bold(16.0) } else { FontId::proportional(16.0) };
+        ui.painter().text(cell.center(), Align2::CENTER_CENTER, name, font, ink);
+        if response.has_focus() {
+            focus_ring(ui, cell, colors.accent, 7);
+        }
+    }
+}
+
+/// One option in a list below each other.
+pub fn option(ui: &mut Ui, name: &str, selected: bool) -> Response {
+    let colors = palette(ui);
+    let (area, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), ROW + 4.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, name));
+    let (face, edge, ink) = if selected {
+        (colors.action, colors.action, ON_ACTION)
+    } else if response.hovered() {
+        (colors.track, colors.line, colors.text)
+    } else {
+        (colors.control, colors.line, colors.text)
+    };
+    ui.painter().rect_filled(area, 8, edge);
+    ui.painter().rect_filled(area.shrink(1.5), 7, face);
+    let font = if selected { bold(16.0) } else { FontId::proportional(16.0) };
+    let place = pos2(area.left() + 14.0, area.center().y);
+    ui.painter().text(place, Align2::LEFT_CENTER, name, font, ink);
+    if response.has_focus() {
+        focus_ring(ui, area, colors.accent, 8);
+    }
+    response
+}
+
+/// A field for a number. `name` is what a screen reader says.
+pub fn number(ui: &mut Ui, text: &mut String, name: &str, width: f32, wrong: bool) {
+    let colors = palette(ui);
+    let field = TextEdit::singleline(text)
+        .margin(vec2(10.0, 8.0))
+        .id(Id::unique(name))
+        .align(Align2::LEFT_CENTER)
+        .min_size(vec2(width, ROW));
+    let response = ui.add_sized([width, ROW], field);
+    // Its value is announced by the field itself. This adds what it is for.
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(name));
+    if wrong {
+        let edge = Stroke::new(2.0, colors.error);
+        ui.painter().rect_stroke(response.rect, 8, edge, eframe::egui::StrokeKind::Inside);
+    }
+    if response.has_focus() {
+        focus_ring(ui, response.rect, colors.accent, 8);
+    }
+    response.context_menu(|ui| {
+        for (name, command) in [
+            ("Cut", ViewportCommand::RequestCut),
+            ("Copy", ViewportCommand::RequestCopy),
+            ("Paste", ViewportCommand::RequestPaste),
+        ] {
+            if ui.button(name).clicked() {
+                // Only the field with the keyboard focus takes part.
+                response.request_focus();
+                ui.ctx().send_viewport_cmd(command);
+                ui.close();
+            }
+        }
+    });
+}
+
+/// A plain button.
+pub fn button(ui: &mut Ui, name: &str) -> Response {
+    let colors = palette(ui);
+    let response = ui.add(
+        Button::new(name)
+            .fill(colors.control)
+            .min_size(vec2(0.0, ROW))
+            .wrap_mode(TextWrapMode::Extend),
+    );
+    if response.has_focus() {
+        focus_ring(ui, response.rect, colors.accent, 8);
+    }
+    response
+}
+
+/// A key to click on, to choose another one. `label` is what a screen reader says.
+pub fn key_button(ui: &mut Ui, size: Vec2, name: &str, label: &str, listening: bool) -> Response {
+    let colors = palette(ui);
+    let large = size.y > 80.0;
+    let radius = if large { 16 } else { 8 };
+    let (area, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let (face, edge, ink) = if listening {
+        (colors.action, colors.accent, ON_ACTION)
+    } else if response.hovered() {
+        (colors.track, colors.cap_line, colors.text)
+    } else {
+        (colors.control, colors.cap_line, colors.text)
+    };
+    let height = if large { 9.0 } else { 3.5 };
+    key_cap(ui, area, face, edge, height, radius);
+    fit_text(
+        ui,
+        area.translate(vec2(0.0, -height / 2.0)),
+        name,
+        if large { 40.0 } else { 16.0 },
+        ink,
+    );
+    if response.has_focus() {
+        focus_ring(ui, area, colors.accent, radius);
+    }
+    response
+}
+
+/// Centers text, and makes it smaller if it doesn't fit.
+pub fn fit_text(ui: &Ui, area: Rect, text: &str, size: f32, color: Color32) {
+    let layout = |size| ui.painter().layout_no_wrap(text.into(), bold(size), color);
+    let mut galley = layout(size);
+    let room = area.width() - 16.0;
+    if galley.size().x > room {
+        galley = layout((size * room / galley.size().x).max(9.0));
+    }
+    ui.painter().galley(area.center() - galley.size() / 2.0, galley, theme::INK);
+}

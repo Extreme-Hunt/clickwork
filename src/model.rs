@@ -125,10 +125,10 @@ pub enum Problem {
 impl Problem {
     pub fn text(self) -> &'static str {
         match self {
-            Problem::Interval => "Enter an interval of 1 ms or more.",
-            Problem::PressLength => "Enter a press length of 1 ms or more.",
-            Problem::Times => "Enter 1 or more times.",
-            Problem::Time => "Enter a time of 1 ms or more.",
+            Problem::Interval => "Enter a whole number of ms, 1 or more.",
+            Problem::PressLength => "Enter a whole number of ms, 1 or more.",
+            Problem::Times => "Enter a whole number, 1 or more.",
+            Problem::Time => "Enter a whole number of ms, 1 or more.",
             Problem::Clicks => "Choose single, double or triple.",
             Problem::HoldTimes => "Holding happens once. Stop it with the hotkey or after a time.",
             Problem::HotkeyInUse => "This key starts and stops Clickwork. Choose another key.",
@@ -192,12 +192,32 @@ pub fn grouped(number: u64) -> String {
 
 /// "10 per second", "every 2.5 s" or "every 5 min": the interval in words.
 pub fn rate(interval_ms: u32) -> String {
-    let ms = f64::from(interval_ms.max(1));
     match interval_ms {
-        0..=1000 => format!("{} per second", one_decimal(1000.0 / ms)),
-        1001..60_000 => format!("every {} s", one_decimal(ms / 1000.0)),
-        60_000..3_600_000 => format!("every {} min", one_decimal(ms / 60_000.0)),
-        _ => format!("every {} h", one_decimal(ms / 3_600_000.0)),
+        0..=1000 => format!("{} per second", one_decimal(1000.0 / f64::from(interval_ms.max(1)))),
+        _ => format!("every {}", time(interval_ms.into())),
+    }
+}
+
+/// "500 ms", "2.5 s", "5 min" or "1.5 h".
+pub fn time(ms: u64) -> String {
+    let long = ms as f64;
+    match ms {
+        0..1000 => format!("{ms} ms"),
+        1000..60_000 => format!("{} s", one_decimal(long / 1000.0)),
+        60_000..3_600_000 => format!("{} min", one_decimal(long / 60_000.0)),
+        _ => format!("{} h", one_decimal(long / 3_600_000.0)),
+    }
+}
+
+/// Whether a key can start and stop Clickwork. It is taken from all other apps, so keys that
+/// people type with are refused.
+pub fn fits_hotkey(key: Key) -> bool {
+    if key.extended {
+        // Insert, Home, Page Up, Delete, End, Page Down
+        matches!(key.scan, 0x52 | 0x47 | 0x49 | 0x53 | 0x4F | 0x51)
+    } else {
+        // F1 to F24, Pause, Scroll Lock
+        matches!(key.scan, 0x3B..=0x46 | 0x57 | 0x58 | 0x64..=0x6E | 0x76)
     }
 }
 
@@ -281,6 +301,15 @@ mod tests {
         assert_eq!(rate(2500), "every 2.5 s");
         assert_eq!(rate(300_000), "every 5 min");
         assert_eq!(rate(5_400_000), "every 1.5 h");
+    }
+
+    #[test]
+    fn keys_for_typing_are_no_hotkey() {
+        let arrow = Key { scan: 0x4B, extended: true };
+        for typing in [Key::new(0x12), Key::new(0x39), Key::new(0x1C), Key::new(0x1D), arrow] {
+            assert!(!fits_hotkey(typing), "{typing:?}");
+        }
+        assert!(fits_hotkey(F6) && fits_hotkey(Key::new(0x58)));
     }
 
     #[test]

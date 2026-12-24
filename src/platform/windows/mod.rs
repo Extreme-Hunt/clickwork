@@ -1,12 +1,14 @@
 mod clock;
+mod instance;
 mod listen;
 mod send;
 mod target;
 
 pub use clock::{Alarm, Clock};
+pub use instance::{Instance, restart_as_admin};
 pub use listen::{Event, Listener, set_running};
 pub use send::{Sender, TAG};
-pub use target::Target;
+pub use target::{Target, on_screen};
 
 use crate::model::Key;
 use windows::Win32::UI::{
@@ -22,6 +24,12 @@ pub fn init() {
 
 /// The name of a key on the current keyboard layout.
 pub fn key_name(key: Key) -> String {
+    // Windows has no names for these.
+    match key.scan {
+        0x64..=0x6E if !key.extended => return format!("F{}", key.scan - 0x64 + 13),
+        0x76 if !key.extended => return "F24".into(),
+        _ => {}
+    }
     let mut name = [0; 64];
     let code = i32::from(key.scan) << 16 | i32::from(key.extended) << 24;
     match unsafe { GetKeyNameTextW(code, &mut name) } {
