@@ -60,7 +60,7 @@ impl Library {
     }
 
     /// This name, or with a number behind it if there is one already.
-    fn free_name(&self, name: &str) -> String {
+    pub fn free_name(&self, name: &str) -> String {
         free_name(name, &self.names())
     }
 

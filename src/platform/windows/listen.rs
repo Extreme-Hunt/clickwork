@@ -4,8 +4,11 @@
 // The one thread_local here is const already, but clippy still asks for it on this toolchain.
 #![allow(clippy::missing_const_for_thread_local)]
 
-use super::{TAG, key_is_down, send::input_is_down, target, virtual_key};
-use crate::model::{Button, Combo, Edge, Input, Key};
+use super::{PAUSE, TAG, key_is_down, send::input_is_down, target, virtual_key};
+use crate::{
+    log,
+    model::{Button, Combo, Edge, Input, Key},
+};
 use std::{
     cell::RefCell,
     sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
@@ -24,6 +27,7 @@ use windows::Win32::{
     },
     UI::{
         Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
+        Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices},
         WindowsAndMessaging::*,
     },
 };
@@ -32,6 +36,8 @@ use windows::core::{Result, w};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Hotkey,
+    /// The Pause key, during a run.
+    Pause,
     Captured(Combo),
     /// `None` if it was canceled.
     Picked(Option<(i32, i32)>),
@@ -246,7 +252,7 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
     }));
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-        let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) {
+        let mut hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) {
             Ok(hook) => hook,
             Err(error) => {
                 let _ = ready.send(Err(error));
@@ -254,6 +260,9 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
             }
         };
         let window = notice_window();
+        if let Err(error) = &window {
+            log::write(&format!("Locking and sleep won't stop a run: {error}"));
+        }
         register(hotkey);
         LISTENER.store(GetCurrentThreadId(), Relaxed);
         let _ = ready.send(Ok(GetCurrentThreadId()));
@@ -265,13 +274,20 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
                 continue;
             }
             match message.message {
-                WM_HOTKEY => with_state(|state| {
-                    // The hook sees the key first, unless Windows dropped it.
-                    let handled = state.hook_saw.is_some_and(|t| t.elapsed() < REPEAT / 4);
-                    if !handled && !state.capturing {
-                        state.toggle();
+                WM_HOTKEY => {
+                    if with_state(State::hotkey_without_hook) {
+                        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) {
+                            Ok(new) => {
+                                let _ = UnhookWindowsHookEx(hook);
+                                hook = new;
+                                log::write("Windows dropped the keyboard hook. It is back");
+                            }
+                            Err(error) => {
+                                log::write(&format!("The keyboard hook can't come back: {error}"));
+                            }
+                        }
                     }
-                }),
+                }
                 SET_HOTKEY => {
                     let extended = message.lParam.0 != 0;
                     let key = Key { scan: message.wParam.0 as u16, extended };
@@ -313,10 +329,32 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
 
 /// The second way to receive the hotkey, in case Windows drops the hook. Neither works while an
 /// administrator window is in front (tried 2026-12-25), so a run pauses there.
+/// The window library asks Windows for raw input, which it doesn't need. With that, Windows skips our
+/// own hooks while our window is in front. Call this when the window is made.
+pub fn hear_own_window() {
+    const GENERIC: u16 = 1;
+    const MOUSE: u16 = 2;
+    const KEYBOARD: u16 = 6;
+    let remove = |usage| RAWINPUTDEVICE {
+        usUsagePage: GENERIC,
+        usUsage: usage,
+        dwFlags: RIDEV_REMOVE,
+        hwndTarget: HWND::default(),
+    };
+    let devices = [remove(MOUSE), remove(KEYBOARD)];
+    let size = size_of::<RAWINPUTDEVICE>() as u32;
+    if let Err(error) = unsafe { RegisterRawInputDevices(&devices, size) } {
+        log::write(&format!("Keys in our own window may be missed: {error}"));
+    }
+}
+
 fn register(key: Key) {
     unsafe {
         let _ = UnregisterHotKey(None, 1);
-        let _ = RegisterHotKey(None, 1, MOD_NOREPEAT, virtual_key(key).into());
+        // Another program may have it. The hook still sees it then.
+        if let Err(error) = RegisterHotKey(None, 1, MOD_NOREPEAT, virtual_key(key).into()) {
+            log::write(&format!("The start key has no second way to arrive: {error}"));
+        }
     }
 }
 
@@ -346,7 +384,9 @@ fn notice_window() -> Result<HWND> {
             Some(instance),
             None,
         )?;
-        let _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+        if let Err(error) = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) {
+            log::write(&format!("Locking won't stop a run: {error}"));
+        }
         Ok(window)
     }
 }
@@ -414,6 +454,34 @@ impl State {
         (self.on_event)(Event::Hotkey);
     }
 
+    /// Windows itself says that the hotkey was pressed. The hook sees the key first, unless Windows
+    /// dropped it. Returns whether it did.
+    fn hotkey_without_hook(&mut self) -> bool {
+        if self.hook_saw.is_some_and(|time| time.elapsed() < REPEAT / 4) {
+            return false;
+        }
+        if !self.capturing {
+            if !self.hotkey_repeats() {
+                self.toggle();
+            }
+            // It is still down, and the next hook sees it repeat.
+            self.hotkey_down = Some(Instant::now());
+            self.swallow(self.hotkey);
+        }
+        true
+    }
+
+    fn hotkey_repeats(&self) -> bool {
+        self.hotkey_down.is_some_and(|time| time.elapsed() < REPEAT)
+    }
+
+    /// Keeps the release of this key from other apps too.
+    fn swallow(&mut self, key: Key) {
+        if !self.swallowed.contains(&key) {
+            self.swallowed.push(key);
+        }
+    }
+
     /// The hotkey is for the user. When Clickwork sends that key itself, nothing happens.
     fn own_key(&mut self, key: Key) -> bool {
         if key == self.hotkey {
@@ -476,17 +544,21 @@ impl State {
         }
         if key == self.hotkey {
             self.hook_saw = Some(Instant::now());
-            let repeated = self.hotkey_down.is_some_and(|time| time.elapsed() < REPEAT);
-            if !repeated {
+            if !self.hotkey_repeats() {
                 let modified = MODIFIERS.iter().any(|m| user_holds(*m));
                 if modified && !RUNNING.load(Relaxed) {
                     return false;
                 }
                 self.toggle();
-                self.swallowed.push(key);
+                self.swallow(key);
             }
             self.hotkey_down = Some(Instant::now());
             return true;
+        }
+        // Not if a step waits for it.
+        if key == PAUSE && !was_held && RUNNING.load(Relaxed) && !is_watched(Input::Key(key)) {
+            self.swallowed.push(key);
+            (self.on_event)(Event::Pause);
         }
         self.swallowed.contains(&key)
     }
@@ -564,9 +636,13 @@ impl State {
         if !self.picking && !buttons.iter().any(|b| is_watched(Input::Button(*b))) {
             self.remove_mouse_hook();
         } else if self.mouse_hook.is_none() {
-            self.mouse_hook =
-                unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0) }.ok();
-            return self.mouse_hook.is_some();
+            match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0) } {
+                Ok(hook) => self.mouse_hook = Some(hook),
+                Err(error) => {
+                    log::write(&format!("Mouse buttons can't be seen: {error}"));
+                    return false;
+                }
+            }
         }
         true
     }
@@ -576,5 +652,89 @@ impl State {
             HELD_BUTTONS.store(0, Relaxed);
             let _ = unsafe { UnhookWindowsHookEx(hook) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    const F6: Key = Key::new(0x40);
+    const A: Key = Key::new(0x1E);
+    const B: Key = Key::new(0x30);
+
+    fn state() -> (State, Rc<RefCell<Vec<Event>>>) {
+        let events = Rc::new(RefCell::new(vec![]));
+        let list = events.clone();
+        let state = State {
+            on_event: Box::new(move |event| list.borrow_mut().push(event)),
+            hotkey: F6,
+            hotkey_down: None,
+            hook_saw: None,
+            capturing: false,
+            swallowed: vec![],
+            mouse_hook: None,
+            picking: false,
+            picked: false,
+        };
+        (state, events)
+    }
+
+    /// One test for all of it, because which keys are held is known in one place for all threads.
+    #[test]
+    fn keys_go_where_they_should() {
+        let (mut state, events) = state();
+        // The start key toggles once, however long it is held, and no other app gets it.
+        for _ in 0..3 {
+            assert!(state.key(F6, true));
+        }
+        assert!(state.key(F6, false));
+        assert_eq!(events.take(), [Event::Hotkey]);
+        // Windows dropped the hook, and the new one sees the key repeat. That is still one press.
+        state.hook_saw = None;
+        assert!(state.hotkey_without_hook());
+        assert!(state.key(F6, true) && state.key(F6, true));
+        assert!(!state.hotkey_without_hook(), "the hook works again");
+        assert!(state.key(F6, false) && state.swallowed.is_empty());
+        assert_eq!(events.take(), [Event::Hotkey]);
+        // It was dropped while the key was down.
+        assert!(state.key(F6, true));
+        state.hook_saw = None;
+        assert!(state.hotkey_without_hook() && state.key(F6, false));
+        assert_eq!(events.take(), [Event::Hotkey]);
+        // With Ctrl it belongs to other apps, but not during a run.
+        assert!(!state.key(LEFT_CTRL, true));
+        state.key(F6, false);
+        // Pause is an ordinary key until there is a run.
+        assert!(!state.key(PAUSE, true) && !state.key(PAUSE, false));
+        assert!(!state.key(LEFT_CTRL, false));
+        assert_eq!(events.take(), []);
+
+        // Only what the run waits for is reported, and a key that repeats is one press.
+        run_started(vec![Input::Key(A)]);
+        for key in [A, A, B] {
+            assert!(!state.key(key, true));
+        }
+        for key in [A, B] {
+            assert!(!state.key(key, false));
+        }
+        let input = |edge| Event::Input(Input::Key(A), edge);
+        assert_eq!(events.take(), [input(Edge::Press), input(Edge::Release)]);
+        for _ in 0..3 {
+            assert!(state.key(PAUSE, true));
+        }
+        assert!(state.key(PAUSE, false));
+        assert_eq!(events.take(), [Event::Pause]);
+        run_started(vec![Input::Key(PAUSE)]);
+        assert!(!state.key(PAUSE, true) && !state.key(PAUSE, false));
+        assert!(!events.take().contains(&Event::Pause), "a step waits for it");
+        run_ended();
+
+        // The key that is chosen isn't typed anywhere, nor is its release.
+        state.capturing = true;
+        assert!(state.key(B, true) && !state.capturing && state.key(B, false));
+        assert_eq!(events.take(), [Event::Captured(Combo::plain(B))]);
+        assert!(!state.key(B, true) && !state.key(B, false));
     }
 }

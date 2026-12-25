@@ -2,9 +2,9 @@
 
 Clicks the mouse and presses keys for you. One small window for both, written in Rust.
 
-- Any mouse button (single, double, triple), or any key or combination.
+- Any mouse button, also the ones at the side (single, double, triple), or any key or combination.
 - Again and again, at an interval in milliseconds, or held down.
-- Where the cursor is, or at a fixed spot. The cursor goes back afterwards.
+- Where the cursor is, or at a fixed spot that you click or type. The cursor goes back afterwards.
 - Stops with F6, after a number of times, or after a time.
 - *Add step* turns the window into a list: clicks, keys, waits and groups that repeat, one after the other, in rounds.
 - Steps can also run at the same time as the others, from the start, from each round, or from a trigger: a key or mouse
@@ -18,7 +18,8 @@ For Windows 10 and 11. Download `clickwork.exe` from the [newest release](https:
 
 ## Good to know
 
-- **F6** starts and stops in any app, and other apps don't receive it. Choose another key at the bottom of the window.
+- **F6** starts and stops in any app, and other apps don't receive it. It starts the setup that is open, also when the window is minimized. If that can't run, you hear a sound and the window says why. Choose another key at the bottom of the window.
+- **The Pause key** pauses and continues a run, like the button in the panel.
 - Clickwork releases every key and button when it stops, also when Windows locks or goes to sleep. If it is killed while it holds something, it releases that at the next start.
 - It never clicks or types in its own window, and never releases a key that you are holding. If you hold the same key or button yourself, it waits until you let go. The exception is a step that is triggered by the key or button it presses, such as fast clicks while you hold the left button.
 - A key that two steps hold is released when neither needs it. Clicks at a fixed spot wait for each other.
@@ -26,9 +27,14 @@ For Windows 10 and 11. Download `clickwork.exe` from the [newest release](https:
 - **Speed:** 1 ms is the shortest interval. Windows itself needs about half a millisecond for each press and release, so expect roughly 700 to 900 per second at most.
 - Programs can see that the input comes from software. Clickwork doesn't hide that. Many online games forbid it.
 - **Setups:** Clickwork always opens with what you had, saved or not. Changes that you didn't save wait until you open that setup again. An imported setup never starts by itself.
-- **Settings** and setups are in `%APPDATA%\Clickwork`. Put an empty file called `portable` beside the exe to keep them there instead.
+- **Settings** and setups are in `%APPDATA%\Clickwork`. Put an empty file called `portable` (or `portable.txt`) beside the exe to keep them there instead.
 - **Updates:** once a day at most, when it starts, Clickwork asks GitHub which version is the newest. That request says nothing about you or your setups. Turn it off under *More*. An update is only used if its signature is good, and the old version comes back if the new one doesn't start. Should the power fail at just the wrong moment, the old version is beside it as `clickwork.before-update.exe`. Clickwork uses no network for anything else.
-- **Log:** `clickwork.log`, beside the settings, has errors and when runs started and stopped, but no keys, texts or places.
+- **As administrator**, Clickwork can type into programs that other programs can't reach. Its settings are an ordinary file, so a harmful program on your PC could change what F6 does there. Only run it that way while you need it.
+- **Log:** `clickwork.log`, beside the settings, has errors, when runs started and stopped, and why they waited, but no keys, texts or places.
+
+## Something wrong?
+
+Open an [issue](https://github.com/Extreme-Hunt/clickwork/issues) and say what you did, what happened and what you expected. *More*, *Open the log* shows what Clickwork wrote down; read it before you add it. For a security problem, use [Report a vulnerability](https://github.com/Extreme-Hunt/clickwork/security/advisories/new), which only the owner can read.
 
 ## Build
 
@@ -36,7 +42,7 @@ Needs Rust with the GNU toolchain and MinGW-w64 in the `PATH`.
 
 ```
 cargo test                                                       tests that leave your mouse alone
-cargo test --test real_input -- --ignored --test-threads=1       tests that click and type for 25 seconds
+cargo test --test real_input -- --ignored --test-threads=1       tests that click and type for 25 seconds; keep your hands off
 bash scripts/release.sh                                          makes dist/clickwork.exe
 ```
 

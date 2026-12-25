@@ -131,12 +131,18 @@ pub fn download(
             return Err(failed("it was cancelled".into()));
         }
     }
-    if total.is_some_and(|total| total != exe.len() as u64) {
-        return Err(failed("it was cut off".into()));
-    }
+    check_length(total, exe.len()).map_err(failed)?;
     verify(&exe, release, PUBLIC_KEY)
         .map_err(|error| format!("The download isn't used, because {error}."))?;
     Ok(Verified(exe))
+}
+
+/// `total` is how long the server said that it is.
+fn check_length(total: Option<u64>, length: usize) -> Result<(), String> {
+    if total.is_some_and(|total| total != length as u64) {
+        return Err("it was cut off".into());
+    }
+    Ok(())
 }
 
 fn verify(exe: &[u8], release: &Release, key: &str) -> Result<(), String> {
@@ -207,6 +213,7 @@ impl Files {
     fn start_within(&self, longest: Duration, arguments: &[&str]) -> Started {
         let started = Command::new(&self.exe)
             .args(arguments)
+            .args(crate::store::folder_arguments())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -239,7 +246,11 @@ impl Files {
     /// Starts the old version again, from where it is.
     pub fn go_back(&self, started: Started) {
         let exe = if started == Started::OldElsewhere { &self.old } else { &self.exe };
-        let _ = Command::new(exe).args(["--restarted", FAILED]).spawn();
+        let arguments = crate::store::folder_arguments();
+        if let Err(error) = Command::new(exe).args(["--restarted", FAILED]).args(arguments).spawn()
+        {
+            crate::log::write(&format!("The old version doesn't start either: {error}"));
+        }
     }
 
     /// If this copy still has the name that it got for the update.
@@ -254,7 +265,7 @@ impl Files {
 
     /// The window is there: tells the old version, and removes what the update left.
     pub fn finish(self) {
-        if std::env::args().any(|argument| argument == UPDATED) {
+        if is_awaited() {
             let mut output = std::io::stdout();
             let _ = writeln!(output, "{STARTED}").and_then(|()| output.flush());
         }
@@ -270,6 +281,11 @@ impl Files {
             }
         });
     }
+}
+
+/// Whether an old version is waiting to hear that this one works.
+pub fn is_awaited() -> bool {
+    std::env::args().any(|argument| argument == UPDATED)
 }
 
 /// Whether this copy was started after an update that didn't work.
@@ -358,10 +374,14 @@ mod tests {
         assert!(verify(EXE, &forged, KEY).unwrap_err().contains("signature is wrong"));
     }
 
-    fn files(name: &str) -> Files {
-        let folder = std::env::temp_dir().join("clickwork-update").join(name);
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).unwrap();
+    #[test]
+    fn a_download_that_was_cut_off_is_refused() {
+        assert_eq!(check_length(Some(5), 5), Ok(()));
+        assert_eq!(check_length(None, 5), Ok(()));
+        assert!(check_length(Some(5), 4).is_err());
+    }
+
+    fn files(folder: &Path) -> Files {
         let files = Files::new(folder.join("My clicker.exe"));
         fs::write(&files.exe, "old").unwrap();
         files
@@ -369,7 +389,8 @@ mod tests {
 
     #[test]
     fn a_failed_swap_leaves_the_old_exe() {
-        let files = files("swap");
+        let folder = crate::testing::folder("swap");
+        let files = files(&folder);
         assert!(files.swap().is_err(), "there is no new one");
         assert_eq!(fs::read(&files.exe).unwrap(), b"old");
         fs::create_dir(&files.new).unwrap();
@@ -397,7 +418,8 @@ mod tests {
             ("starts", Some("cmd.exe"), &["/c", "echo started"], New),
         ];
         for (name, program, arguments, works) in cases {
-            let files = files(name);
+            let folder = crate::testing::folder(name);
+            let files = files(&folder);
             fs::write(&files.new, "not a program").unwrap();
             if let Some(program) = program {
                 fs::copy(system.join(program), &files.new).unwrap();

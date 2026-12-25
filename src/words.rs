@@ -11,6 +11,11 @@ pub fn parse_number(text: &str) -> Option<u32> {
     digits.parse().ok().filter(|number| *number > 0)
 }
 
+/// A place on the screens. Left of the main screen and above it are below 0.
+pub fn parse_position(text: &str) -> Option<i32> {
+    text.trim().replace('−', "-").parse().ok()
+}
+
 /// "300,000" for 300000.
 pub fn grouped(number: u64) -> String {
     let digits = number.to_string();
@@ -61,6 +66,16 @@ mod tests {
             ["", " ", "0", "-5", "1.5", "2,5", "1,00", ",5", "1,0000", "abc", "99999999999", ","]
         {
             assert_eq!(parse_number(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn typed_positions() {
+        for (text, position) in [("0", Some(0)), (" 1920 ", Some(1920)), ("−40", Some(-40))] {
+            assert_eq!(parse_position(text), position);
+        }
+        for bad in ["", "-", "1.5", "x", "99999999999"] {
+            assert_eq!(parse_position(bad), None, "{bad:?}");
         }
     }
 

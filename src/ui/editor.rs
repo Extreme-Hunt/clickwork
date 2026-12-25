@@ -4,14 +4,14 @@ use super::{
     Act, Choosing, GAP, View, combo_name, input_name, spot_is_gone,
     theme::palette,
     title, typed,
-    widgets::{ROW, button, choices, key_button, named_choices, number, option, problem, row},
+    widgets::{ROW, button, choices, key_button, number, option, problem, row},
 };
 use crate::{
     model::{
         Action, Begin, Button, Edge, End, Input, Kind, Problem, Source, Step, StopRule, Trigger,
     },
     platform::key_name,
-    words::{rate, time},
+    words::{parse_position, rate, time},
 };
 use eframe::egui::{
     Align, ComboBox, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -37,7 +37,12 @@ impl View {
         }
         match step.kind {
             Kind::Mouse | Kind::Key => {
-                choices(ui, &mut step.kind, &[(Kind::Mouse, "Mouse"), (Kind::Key, "Key")]);
+                choices(
+                    ui,
+                    "Press with",
+                    &mut step.kind,
+                    &[(Kind::Mouse, "Mouse"), (Kind::Key, "Key")],
+                );
                 ui.add_space(GAP);
                 if step.kind == Kind::Mouse {
                     show_buttons(ui, &mut step);
@@ -128,7 +133,7 @@ impl View {
         if same && step.presses() {
             let mut now = beside;
             row(ui, "Runs", |ui| {
-                choices(ui, &mut now, &[(false, "In order"), (true, "At the same time")]);
+                choices(ui, "Runs", &mut now, &[(false, "In order"), (true, "At the same time")]);
             });
             if now != beside {
                 self.settings.setup.set_beside(id, now);
@@ -148,7 +153,8 @@ impl View {
             ui.vertical(|ui| {
                 ui.add_space(34.0);
                 ui.label(if listening {
-                    "Press the key, or a combination such as Ctrl + C. Click the key again to cancel."
+                    "Press the key, or a combination such as Ctrl + C. To cancel, click the key again \
+                     or wait 10 seconds."
                 } else {
                     "Click the key to choose another one or a combination."
                 });
@@ -163,14 +169,24 @@ impl View {
         let is_mouse = step.kind == Kind::Mouse;
         row(ui, "Action", |ui| {
             let repeat = if is_mouse { "Click repeatedly" } else { "Press repeatedly" };
-            choices(ui, &mut step.action, &[(Action::Repeat, repeat), (Action::Hold, "Hold down")]);
+            choices(
+                ui,
+                "Action",
+                &mut step.action,
+                &[(Action::Repeat, repeat), (Action::Hold, "Hold down")],
+            );
         });
         if step.holds() {
             return;
         }
         if is_mouse {
             row(ui, "Clicks", |ui| {
-                choices(ui, &mut step.clicks, &[(1, "Single"), (2, "Double"), (3, "Triple")]);
+                choices(
+                    ui,
+                    "Clicks",
+                    &mut step.clicks,
+                    &[(1, "Single"), (2, "Double"), (3, "Triple")],
+                );
             });
         }
         let wrong = self.has(true, Problem::Interval);
@@ -202,7 +218,12 @@ impl View {
     fn show_where(&mut self, ui: &mut Ui, step: &mut Step, acts: &mut Vec<Act>) {
         let was_fixed = step.fixed_spot;
         row(ui, "Where", |ui| {
-            choices(ui, &mut step.fixed_spot, &[(false, "At the cursor"), (true, "Fixed spot")]);
+            choices(
+                ui,
+                "Where",
+                &mut step.fixed_spot,
+                &[(false, "At the cursor"), (true, "Fixed spot")],
+            );
         });
         // There is no spot yet the first time.
         if step.fixed_spot && !was_fixed && step.spot.is_none() {
@@ -219,10 +240,19 @@ impl View {
             }
             if picking {
                 ui.label("Click the spot, or press Esc.");
-            } else if let Some((x, y)) = step.spot {
-                ui.label(format!("x {x}, y {y}"));
             }
         });
+        if !picking {
+            let wrong = self.has(true, Problem::NoSpot);
+            row(ui, "", |ui| {
+                ui.label("x");
+                number(ui, &mut self.fields.x, "Spot, x in pixels", NARROW, wrong);
+                ui.label("y");
+                number(ui, &mut self.fields.y, "Spot, y in pixels", NARROW, wrong);
+            });
+            let (x, y) = (parse_position(&self.fields.x), parse_position(&self.fields.y));
+            step.spot = x.zip(y);
+        }
         if self.has(true, Problem::NoSpot) && !picking {
             problem(ui, Problem::NoSpot.text());
         }
@@ -236,7 +266,8 @@ impl View {
         let ends = step.ends();
         let mut end = ends;
         let waits = step.kind == Kind::Wait;
-        row(ui, if waits { "Until" } else { "Ends" }, |ui| {
+        let name = if waits { "Until" } else { "Ends" };
+        row(ui, name, |ui| {
             let all = [
                 (End::Times, "After times"),
                 (End::Time, "After time"),
@@ -244,7 +275,7 @@ impl View {
             ];
             // Waiting and holding can't be counted.
             let counts = !waits && !step.holds();
-            choices(ui, &mut end, if counts { &all } else { &all[1..] });
+            choices(ui, name, &mut end, if counts { &all } else { &all[1..] });
         });
         if end != ends {
             step.end = end;
@@ -284,7 +315,7 @@ impl View {
                     (Begin::Round, "Each round"),
                     (Begin::Trigger, "On a trigger"),
                 ];
-                named_choices(ui, "Starts", &mut step.begin, &begins);
+                choices(ui, "Starts", &mut step.begin, &begins);
             });
             if step.begin == Begin::Trigger {
                 self.show_trigger(ui, &mut step.begin_on, Choosing::BeginTrigger, true, acts);
@@ -299,7 +330,7 @@ impl View {
         ui.push_id("end", |ui| {
             row(ui, "Ends", |ui| {
                 let ends = [(false, "With the run"), (true, "On a trigger")];
-                named_choices(ui, "Ends", &mut step.until_trigger, &ends);
+                choices(ui, "Ends", &mut step.until_trigger, &ends);
             });
             if step.until_trigger {
                 self.show_trigger(ui, &mut step.end_on, Choosing::EndTrigger, true, acts);
@@ -326,24 +357,27 @@ impl View {
                     (Source::StepStart, "Step start"),
                     (Source::StepEnd, "Step end"),
                 ];
-                named_choices(ui, group, &mut trigger.source, &sources);
+                choices(ui, group, &mut trigger.source, &sources);
             });
         }
         if matches!(trigger.source, Source::StepStart | Source::StepEnd) {
-            row(ui, "", |ui| self.show_step_choice(ui, trigger, which));
+            row(ui, "", |ui| {
+                ui.spacing_mut().interact_size.y = ROW;
+                self.show_step_choice(ui, trigger, which);
+            });
         } else {
             let mut is_key = !matches!(trigger.input, Some(Input::Button(_)));
             let was_key = is_key;
             row(ui, if beside { "" } else { "When" }, |ui| {
-                named_choices(
-                    ui,
-                    group,
-                    &mut is_key,
-                    &[(true, "A key"), (false, "A mouse button")],
-                );
+                choices(ui, group, &mut is_key, &[(true, "A key"), (false, "A mouse button")]);
             });
             if is_key != was_key {
-                trigger.input = (!is_key).then_some(Input::Button(Button::Right));
+                // The one from before, if there was one.
+                let fits = |input: &Input| matches!(input, Input::Key(_)) == is_key;
+                let place = (self.selected, which);
+                let spare = self.spare.remove(&place).filter(fits);
+                self.spare.extend(trigger.input.map(|input| (place, input)));
+                trigger.input = spare.or_else(|| (!is_key).then_some(Input::Button(Button::Right)));
             }
             if let Some(Input::Button(button)) = &mut trigger.input {
                 row(ui, "", |ui| {
@@ -354,7 +388,7 @@ impl View {
                         (Button::Back, "Back"),
                         (Button::Forward, "Forward"),
                     ];
-                    named_choices(ui, group, button, &buttons);
+                    choices(ui, group, button, &buttons);
                 });
             }
             row(ui, "", |ui| {
@@ -376,7 +410,7 @@ impl View {
                     );
                 }
                 let edges = [(Edge::Press, "Pressed"), (Edge::Release, "Released")];
-                named_choices(ui, group, &mut trigger.edge, &edges);
+                choices(ui, group, &mut trigger.edge, &edges);
             });
         }
         let found = if which == Choosing::BeginTrigger {
@@ -439,7 +473,7 @@ impl View {
                 (StopRule::Rounds, if simple { "After times" } else { "After rounds" }),
                 (StopRule::Time, "After time"),
             ];
-            choices(ui, &mut self.settings.setup.stop, &rules);
+            choices(ui, "Stop", &mut self.settings.setup.stop, &rules);
         });
         if let Some(step) = only
             && self.settings.setup.stop == StopRule::Rounds
@@ -544,17 +578,26 @@ fn show_buttons(ui: &mut Ui, step: &mut Step) {
     ui.horizontal(|ui| {
         let (area, _) = ui.allocate_exact_size(vec2(124.0, 136.0), Sense::hover());
         draw_mouse(ui, area, step.button);
-        ui.vertical(|ui| {
-            for (button, name) in [
+        let columns: [&[_]; 2] = [
+            &[
                 (Button::Left, "Left button"),
                 (Button::Middle, "Middle button"),
                 (Button::Right, "Right button"),
-            ] {
-                if option(ui, name, step.button == button).clicked() {
-                    step.button = button;
+            ],
+            // The ones at the side.
+            &[(Button::Back, "Back button"), (Button::Forward, "Forward button")],
+        ];
+        let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+        for column in columns {
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                for (button, name) in column {
+                    if option(ui, name, step.button == *button).clicked() {
+                        step.button = *button;
+                    }
                 }
-            }
-        });
+            });
+        }
     });
 }
 
@@ -564,6 +607,13 @@ fn draw_mouse(ui: &Ui, area: Rect, button: Button) {
     let body = Rect::from_center_size(area.center(), vec2(88.0, 130.0)).translate(vec2(0.0, -2.0));
     let line = Stroke::new(2.0, colors.cap_line);
     let painter = ui.painter();
+    for (side, y) in [(Button::Forward, 62.0), (Button::Back, 86.0)] {
+        let place = pos2(body.left() - 7.0, body.top() + y);
+        let shape = Rect::from_min_size(place, vec2(14.0, 21.0));
+        let face = if button == side { colors.action } else { colors.control };
+        painter.rect_filled(shape, 4, face);
+        painter.rect_stroke(shape, 4, line, StrokeKind::Inside);
+    }
     painter.rect_filled(body.translate(vec2(0.0, 5.0)), 44, colors.line);
     painter.rect_filled(body, 44, colors.control);
     let split = body.top() + 56.0;

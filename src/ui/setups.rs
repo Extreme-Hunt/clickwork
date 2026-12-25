@@ -14,7 +14,7 @@ use eframe::egui::{Align, Button, Id, Key, Layout, RichText, ScrollArea, TextEdi
 
 /// The user is typing a name.
 pub(super) struct Naming {
-    text: String,
+    pub(super) text: String,
     /// A new name for the open setup, instead of saving it as another one.
     rename: bool,
     /// The field still has to get the keyboard focus.
@@ -30,8 +30,9 @@ impl View {
         ui.horizontal(|ui| {
             self.show_setup_menu(ui, acts);
             let changed = self.settings.library.is_changed(&self.settings.setup);
-            if changed {
-                ui.label(RichText::new("Not saved").color(palette(ui).quiet));
+            // Nothing is lost either way, so without a name there is nothing to say.
+            if changed && self.settings.library.open.is_some() {
+                ui.label(RichText::new("Changed").color(palette(ui).quiet));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.show_more_menu(ui, acts);
@@ -61,7 +62,7 @@ impl View {
                 } else {
                     named.draft.is_some()
                 };
-                let end = if changed { ", not saved" } else { "" };
+                let end = if changed { ", changed" } else { "" };
                 (i, short(&named.name, 40) + end, is_open)
             })
             .collect();
@@ -121,6 +122,20 @@ impl View {
 
     fn show_more_menu(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         menu(ui, "More", |ui| {
+            // The list has buttons for these.
+            if !self.list {
+                ui.add_enabled_ui(self.history.can_undo(), |ui| {
+                    if entry(ui, "Undo (Ctrl+Z)") {
+                        self.go_to(History::undo);
+                    }
+                });
+                ui.add_enabled_ui(self.history.can_redo(), |ui| {
+                    if entry(ui, "Redo (Ctrl+Y)") {
+                        self.go_to(History::redo);
+                    }
+                });
+                ui.separator();
+            }
             for (name, act) in [
                 ("Import…", Act::Import),
                 ("Export this setup…", Act::Export { all: false }),
@@ -217,8 +232,13 @@ impl View {
     }
 
     fn ask_name(&mut self, rename: bool) {
-        let name = self.settings.library.current().map(|named| named.name.clone());
-        self.naming = Some(Naming { text: name.unwrap_or_default(), rename, fresh: true });
+        let library = &self.settings.library;
+        let text = match library.current() {
+            Some(named) if rename => named.name.clone(),
+            Some(named) => library.free_name(&named.name),
+            None => String::new(),
+        };
+        self.naming = Some(Naming { text, rename, fresh: true });
     }
 
     /// For what puts another setup in the window.
@@ -226,6 +246,8 @@ impl View {
         change(self);
         // The name was for the setup before.
         self.naming = None;
+        self.result = None;
+        self.spare.clear();
         if self.choosing.is_some() {
             acts.push(Act::CancelChoosing);
         }

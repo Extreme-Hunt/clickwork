@@ -1,5 +1,6 @@
 # Status
 
+Fixes after a review of everything: [plan](plans/2026-12-25-review-fixes.md), on branch `review-fixes`.
 Stage 3, setups, updates and the first release, is built and merged, but not published: [plan](plans/2026-12-25-stage-3.md). Publishing waits for the owner.
 Stage 2, steps, is done: [plan](plans/2026-12-25-stage-2.md).
 Stage 1, the simple window, is done: [plan](plans/2026-12-25-stage-1.md).
@@ -50,3 +51,22 @@ Known and left for later:
 - If the power fails exactly between two steps of an update, there is no `clickwork.exe`, but `clickwork.before-update.exe`.
 - On a connection that stalls, cancelling a download takes up to 30 s.
 - Not tried: a really full disk, a virus scanner that holds on to the new exe, the GitHub workflows.
+
+## Review of everything
+
+Two independent reviews of all of `main` found nothing critical, six important points and a list of smaller ones. Fixed, except
+for what is listed here. The suspicion about keyboard layouts was right: Windows keeps the state of a key under the layout
+of the app in front, and a hold was pressed again and again there.
+
+A third review, of these fixes, found two more important points, both fixed. Trying the real app then showed that Windows
+skipped our keyboard hook while Clickwork itself was in front, and that a window could still open behind the taskbar.
+
+Known and left for later:
+
+- `main.rs` still does a lot: starting, following the updater, the panel and importing.
+- Text is spread over the modules, which only matters for a translation.
+- Names in Arabic and Hebrew have their letters, but egui may not join and order them as it should.
+- A protected program that says nothing about its rights counts as an administrator program, so a run pauses there. Not if
+  Clickwork is administrator itself: then a press may be ignored without a message.
+- As administrator, Clickwork trusts a settings file that other programs can change. The README says so.
+- Not tried: a PC without OpenGL 2, the password of another administrator, a hook that Windows really dropped.

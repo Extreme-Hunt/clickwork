@@ -48,9 +48,7 @@ mod tests {
 
     #[test]
     fn the_log_stays_small() {
-        let folder = std::env::temp_dir().join("clickwork-log");
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).unwrap();
+        let folder = crate::testing::folder("log");
         let line = "x".repeat(1000);
         for _ in 0..500 {
             add(&folder, &line).unwrap();

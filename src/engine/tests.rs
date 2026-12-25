@@ -453,6 +453,130 @@ fn a_pause_ends_steps_but_starts_none() {
     assert_eq!(play(&mut engine, 500, 999), []);
 }
 
+#[test]
+fn a_pause_ends_what_lasts_until_the_sequence_lets_go() {
+    let follow = |edge| Trigger { source: Source::Sequence, ..on(Input::Key(F), edge) };
+    let hold = Step {
+        action: Action::Hold,
+        begin: Begin::Trigger,
+        begin_on: follow(Edge::Press),
+        until_trigger: true,
+        end_on: follow(Edge::Release),
+        ..key(1, E)
+    };
+    let slow = Step { interval_ms: 5000, press_ms: 100, ..key(9, F) };
+    let mut engine = Engine::new(Setup { order: vec![slow], ..beside(hold) });
+    let mut sent = all(play(&mut engine, 0, 50));
+    assert_eq!(sent, [KeyDown(F), KeyDown(E)]);
+    sent.extend(engine.pause(ms(60)));
+    engine.resume(ms(500));
+    sent.extend(all(play(&mut engine, 500, 1000)));
+    assert_eq!(held(sent), [], "E doesn't stay down until F is pressed again");
+}
+
+#[test]
+fn a_step_can_start_with_another_one() {
+    let start = Trigger { source: Source::StepStart, step: Some(8), ..Trigger::default() };
+    let step = Step { begin: Begin::Trigger, begin_on: start, ..key(1, E) };
+    let setup = Setup { order: vec![wait(7, 50), wait(8, 50)], ..beside(step) };
+    assert_eq!(play_all(Setup { rounds: 1, ..setup }), tap(E, 50, 20));
+}
+
+#[test]
+fn a_step_that_ends_releases_for_the_triggers_too() {
+    let release = Trigger { source: Source::Sequence, ..on(Input::Key(F), Edge::Release) };
+    let step = Step { begin: Begin::Trigger, begin_on: release, ..key(1, E) };
+    let hold = Step { action: Action::Hold, end: End::Time, time_ms: 50, ..key(8, F) };
+    let sent = play_all(Setup { order: vec![hold, wait(9, 60)], rounds: 1, ..beside(step) });
+    assert_eq!(all(sent), [KeyDown(F), KeyUp(F), KeyDown(E), KeyUp(E)]);
+}
+
+#[test]
+fn a_late_timer_does_not_push_back_the_rest() {
+    let mut engine = Engine::new(endless(key(1, E)));
+    play(&mut engine, 0, 90);
+    // 9 ms late is less than half a press.
+    assert_eq!(engine.next(ms(109), &mut yes), Next::Send(vec![KeyDown(E)]));
+    assert_eq!(engine.next(ms(109), &mut yes), Next::WaitUntil(ms(120)));
+}
+
+#[test]
+fn a_step_in_order_that_ends_late_is_not_caught_up() {
+    let mut engine = Engine::new(rounds(1, vec![wait(1, 100), key(2, E), wait(3, 100)]));
+    play(&mut engine, 0, 90);
+    assert_eq!(engine.next(ms(900), &mut yes), Next::Send(vec![KeyDown(E)]));
+    assert_eq!(play(&mut engine, 900, 999), [(920, vec![KeyUp(E)])]);
+    assert_eq!(engine.next(ms(999), &mut yes), Next::WaitUntil(ms(1000)));
+}
+
+#[test]
+fn a_press_that_was_cut_off_leaves_a_gap_before_the_next() {
+    let mut engine = Engine::new(endless(Step { press_ms: 50, ..key(1, E) }));
+    play(&mut engine, 0, 10);
+    assert_eq!(engine.pause(ms(99)), [KeyUp(E)]);
+    engine.resume(ms(99));
+    assert_eq!(engine.next(ms(100), &mut yes), Next::WaitUntil(ms(149)));
+}
+
+#[test]
+fn a_press_that_was_not_sent_is_taken_back() {
+    let follow = Trigger { source: Source::Sequence, ..on(Input::Button(LEFT), Edge::Press) };
+    let step = Step { begin: Begin::Trigger, begin_on: follow, ..key(1, E) };
+    let double = Step { id: 2, clicks: 2, times: 2, interval_ms: 60_000, ..Step::default() };
+    let mut engine = Engine::new(Setup { order: vec![double], ..beside(step) });
+    assert_eq!(engine.next(ms(0), &mut yes), Next::Send(vec![MouseDown(LEFT)]));
+    engine.refuse(ms(0));
+    assert_eq!(engine.progress().total, 0);
+    engine.resume(ms(50));
+    // Not a whole interval later, and nothing was triggered by it.
+    let mut sent = play(&mut engine, 100, 109);
+    assert_eq!(sent[0], (100, vec![MouseDown(LEFT)]));
+    assert_eq!(sent[1].1, [KeyDown(E)]);
+    // The second click of a double click is refused, so both are done again.
+    sent.extend(play(&mut engine, 120, 139));
+    assert_eq!(engine.next(ms(140), &mut yes), Next::Send(vec![MouseDown(LEFT)]));
+    engine.refuse(ms(140));
+    assert_eq!(engine.progress().count, 0);
+}
+
+#[test]
+fn a_press_that_was_not_sent_starts_nothing() {
+    let follow = Trigger { source: Source::Sequence, ..on(Input::Key(F), Edge::Press) };
+    let step = Step { begin: Begin::Trigger, begin_on: follow, ..key(1, E) };
+    let mut engine = Engine::new(Setup { order: vec![key(9, F)], ..beside(step) });
+    assert_eq!(engine.next(ms(0), &mut yes), Next::Send(vec![KeyDown(F)]));
+    engine.refuse(ms(0));
+    engine.resume(ms(50));
+    // Something is in the way of F now, but not of E.
+    for time in 50..200 {
+        let next = engine.next(ms(time), &mut |step| step.id == 1);
+        assert!(!matches!(next, Next::Send(_)), "{next:?} at {time}");
+    }
+}
+
+#[test]
+fn a_hold_that_is_refused_after_a_pause_still_counts() {
+    let mut engine = Engine::new(endless(Step { action: Action::Hold, ..key(1, E) }));
+    assert_eq!(engine.next(ms(0), &mut yes), Next::Send(vec![KeyDown(E)]));
+    engine.pause(ms(100));
+    engine.resume(ms(200));
+    assert_eq!(engine.next(ms(200), &mut yes), Next::Send(vec![KeyDown(E)]));
+    engine.refuse(ms(200));
+    assert_eq!(engine.progress().total, 1);
+}
+
+#[test]
+fn a_pause_is_not_a_release_that_starts_a_step() {
+    let follow = Trigger { source: Source::Sequence, ..on(Input::Key(F), Edge::Release) };
+    let step = Step { begin: Begin::Trigger, begin_on: follow, ..key(1, E) };
+    let slow = Step { interval_ms: 5000, press_ms: 100, ..key(9, F) };
+    let mut engine = Engine::new(Setup { order: vec![slow], ..beside(step) });
+    play(&mut engine, 0, 50);
+    engine.pause(ms(60));
+    engine.resume(ms(500));
+    assert!(!all(play(&mut engine, 500, 550)).contains(&KeyDown(E)));
+}
+
 // ---- Any setup ----
 
 /// Simple random numbers, the same ones every time.
@@ -549,7 +673,18 @@ fn nothing_stays_down_however_a_run_ends() {
             let sent = match engine.next(now, &mut |_| !refuse) {
                 Next::Send(commands) => {
                     assert!(!commands.is_empty());
-                    commands
+                    let presses = commands.iter().any(|c| matches!(c, MouseDown(_) | KeyDown(_)));
+                    if presses && random.below(60) == 0 {
+                        // Nothing of it was sent, and the runner then releases the rest.
+                        let before = engine.progress().total;
+                        engine.refuse(now);
+                        assert!(engine.progress().total <= before);
+                        assert_eq!((&engine.hands.held, engine.hands.cursor), (&vec![], None));
+                        down.clear();
+                        vec![]
+                    } else {
+                        commands
+                    }
                 }
                 Next::Refused => engine.pause(now),
                 Next::WaitUntil(time) => {

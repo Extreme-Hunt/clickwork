@@ -46,8 +46,8 @@ impl View {
             self.show_trying(ui, acts);
             return;
         }
-        if let Some(end) = self.status.end {
-            ui.label(self.result(end));
+        if let Some(result) = &self.result {
+            ui.label(result);
         }
         let ready = self.ready().is_some();
         let sense = if ready { Sense::click() } else { Sense::hover() };
@@ -107,7 +107,7 @@ impl View {
     }
 
     /// How the last run went.
-    fn result(&self, end: End) -> String {
+    pub(super) fn result(&self, end: End) -> String {
         let setup = &self.settings.setup;
         let done = if setup.simple().is_some_and(|step| step.holds()) {
             "Everything was released.".to_owned()
@@ -127,17 +127,25 @@ impl View {
         }
     }
 
+    /// The user pressed the start key while nothing could start.
+    pub fn explain_hotkey(&mut self) {
+        if self.choosing.is_none() {
+            let what = self.what_to_fix();
+            self.warn(format!("{} didn't start anything. {what}.", self.hotkey()));
+        }
+    }
+
     /// Why Start doesn't work.
     fn what_to_fix(&self) -> String {
         let setup = &self.settings.setup;
         if !self.list {
-            return "First fix what is marked above".into();
+            return "First fix what is marked".into();
         }
         let wrong = |id| self.problems.iter().any(|(of, _)| *of == Some(id));
         let step = setup.steps().map(|(step, _)| step).find(|s| wrong(s.id) || spot_is_gone(s));
         match step.and_then(|step| setup.number(step.id)) {
             Some(number) => format!("First fix step {number}"),
-            None => "First fix what is marked above".into(),
+            None => "First fix what is marked".into(),
         }
     }
 
@@ -186,6 +194,8 @@ impl View {
                 ui.label("Countdown");
             });
         });
+        let text = format!("{} starts the setup that is open here, in any app.", self.hotkey());
+        ui.label(RichText::new(text).color(palette(ui).quiet));
         // Empty or 0 means no countdown.
         self.settings.countdown = typed(&self.fields.countdown).min(60);
         if self.hotkey_refused {

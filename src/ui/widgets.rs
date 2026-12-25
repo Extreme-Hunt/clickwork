@@ -27,19 +27,14 @@ pub fn wide_row<T>(ui: &mut Ui, label: &str, width: f32, controls: impl FnOnce(&
 
 /// What is wrong with the row above.
 pub fn problem(ui: &mut Ui, text: &str) {
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         ui.add_space(LABEL + ui.spacing().item_spacing.x);
-        ui.label(RichText::new(text).color(palette(ui).error));
+        ui.vertical(|ui| ui.label(RichText::new(text).color(palette(ui).error)));
     });
 }
 
-/// Options beside each other, one of which is chosen.
-pub fn choices<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) {
-    named_choices(ui, "", current, options);
-}
-
-/// `group` is what a screen reader says before each option.
-pub fn named_choices<T: PartialEq + Copy>(
+/// Options beside each other, one of which is chosen. `group` is what a screen reader says before each.
+pub fn choices<T: PartialEq + Copy>(
     ui: &mut Ui,
     group: &str,
     current: &mut T,
@@ -64,8 +59,7 @@ pub fn named_choices<T: PartialEq + Copy>(
         left += width;
         let selected = *current == *value;
         response.widget_info(|| {
-            let full = if group.is_empty() { (*name).into() } else { format!("{group}: {name}") };
-            WidgetInfo::selected(Role::RadioButton, true, selected, full)
+            WidgetInfo::selected(Role::RadioButton, true, selected, format!("{group}: {name}"))
         });
         if response.clicked() {
             *current = *value;

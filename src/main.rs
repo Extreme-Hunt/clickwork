@@ -3,6 +3,7 @@
 use clickwork::{
     log,
     model::{Setup, StopRule},
+    place,
     platform::{self, Event, Instance, Listener, Panel},
     runner::{Controls, Runner, State},
     share::{self, Shared},
@@ -12,7 +13,8 @@ use clickwork::{
     updating::{self, News, Updater},
 };
 use eframe::egui::{
-    self, Context, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, WindowLevel, vec2,
+    self, Context, Rect, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand,
+    WindowLevel, vec2,
 };
 use rfd::FileDialog;
 use std::{
@@ -20,11 +22,14 @@ use std::{
     io,
     rc::Rc,
     sync::mpsc::{self, Receiver, Sender},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// While something moves, the window is drawn this often. Otherwise only when something changes.
 const FRAME: Duration = Duration::from_millis(100);
+
+/// How long the user can take to press a key when asked for one.
+const LONGEST_CHOICE: Duration = Duration::from_secs(10);
 
 fn main() -> eframe::Result {
     platform::init();
@@ -57,6 +62,7 @@ fn main() -> eframe::Result {
             move |creation| {
                 let ctx = creation.egui_ctx.clone();
                 theme::set_up(&ctx);
+                platform::hear_own_window();
                 instance.on_show({
                     let ctx = ctx.clone();
                     move || {
@@ -85,6 +91,16 @@ fn main() -> eframe::Result {
             files.go_back(started);
         }
     }
+    // An old version that waits for this one puts itself back, and says so.
+    if let Err(error) = &result
+        && !update::is_awaited()
+    {
+        platform::alert(&format!(
+            "Clickwork can't open its window: {error}\n\nIt needs a graphics driver with OpenGL 2.0 or \
+             newer, which a virtual machine or a remote connection may not have.\n\nThe log is in {}",
+            folder.display()
+        ));
+    }
     result
 }
 
@@ -109,9 +125,12 @@ struct App {
     /// A window that asks for a file is open.
     asking: bool,
     armed: Option<Setup>,
-    /// The size that the window was last given.
+    /// The size that the window was last given. Zero if it has to get one again.
     size: Vec2,
-    placed: bool,
+    /// The outside and the inside of the window as it was before it became the panel.
+    normal: Option<(Rect, Vec2)>,
+    /// When the user was asked for a key.
+    asked: Instant,
     panel: Option<Panel>,
     closing: Option<Panel>,
     updater: Updater,
@@ -147,7 +166,13 @@ impl App {
             move |event| {
                 match event {
                     // Not through the window, so that it also works if that is stuck.
-                    Event::Hotkey => controls.toggle(),
+                    Event::Hotkey => {
+                        if !controls.toggle() {
+                            platform::beep();
+                            let _ = sender.send(event);
+                        }
+                    }
+                    Event::Pause => controls.toggle_pause(),
                     Event::Leaving => controls.leave(),
                     Event::Input(input, edge) => controls.input(input, edge),
                     Event::Captured(_) | Event::Picked(_) => {
@@ -159,10 +184,16 @@ impl App {
         });
         let (sender, saves) = mpsc::channel();
         let saver = Saver::start(folder, move |error| {
+            if let Some(error) = &error {
+                log::write(&format!("The settings could not be saved: {error}"));
+            }
             let _ = sender.send(error);
             repaint();
         });
 
+        if let Err(error) = &listener {
+            log::write(&format!("The keyboard can't be heard: {error}"));
+        }
         let mut view = View::new(settings.clone());
         view.notice = match notice {
             _ if listener.is_err() => {
@@ -217,7 +248,8 @@ impl App {
             asking: false,
             armed: None,
             size: Vec2::ZERO,
-            placed: false,
+            normal: None,
+            asked: Instant::now(),
             panel: None,
             closing: None,
             updater,
@@ -229,8 +261,14 @@ impl App {
         })
     }
 
-    fn receive(&mut self) {
+    fn receive(&mut self, ctx: &Context) {
         for event in self.events.try_iter() {
+            if event == Event::Hotkey {
+                self.view.explain_hotkey();
+                let attention = UserAttentionType::Informational;
+                ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(attention));
+                continue;
+            }
             let choosing = self.view.choosing.take();
             match (event, choosing) {
                 (Event::Captured(combo), Some(Choosing::Hotkey)) => {
@@ -246,11 +284,7 @@ impl App {
             }
         }
         for error in self.saves.try_iter().flatten() {
-            if self.view.notice.is_none() {
-                let notice = format!("Your settings could not be saved: {error}");
-                log::write(&notice);
-                self.view.notice = Some(notice);
-            }
+            self.view.warn(format!("Your settings could not be saved: {error}"));
         }
     }
 
@@ -280,11 +314,12 @@ impl App {
                     _ => listener.capture_key(),
                 }
                 self.view.choosing = Some(what);
+                self.asked = Instant::now();
             }
             Act::CancelChoosing => self.cancel_choosing(),
             Act::RestartAsAdmin => {
                 self.controls.stop();
-                if platform::restart_as_admin() {
+                if platform::restart_as_admin(&store::folder_argument()) {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
@@ -299,8 +334,12 @@ impl App {
                 share::export_with(dialog, self.view.exported(all), all, self.when_shared(ctx));
             }
             Act::OpenLog => {
-                if !platform::open(&store::folder().join(log::FILE)) {
-                    self.view.notice = Some("The log can't be opened.".into());
+                let log = store::folder().join(log::FILE);
+                // The program that shows it would get the rights of an administrator too.
+                if platform::is_admin() {
+                    self.view.news = Some(format!("The log is {}", log.display()));
+                } else if !platform::open(&log) {
+                    self.view.warn(format!("The log can't be opened. It is {}", log.display()));
                 }
             }
             Act::CheckForUpdate if !matches!(self.view.update, Update::None | Update::Found(_)) => {
@@ -339,7 +378,9 @@ impl App {
                     let (update, news, notice) = updating::found(result, asked);
                     self.view.update = update;
                     self.view.news = news.or(self.view.news.take());
-                    self.view.notice = notice.or(self.view.notice.take());
+                    if let Some(notice) = notice {
+                        self.view.warn(notice);
+                    }
                 }
                 (News::Loading(part), Update::Loading(release, _)) => {
                     self.view.update = Update::Loading(release, part);
@@ -399,7 +440,9 @@ impl App {
             self.asking = false;
             match shared {
                 Shared::Imported(setups, wrong) => {
-                    self.view.notice = wrong;
+                    if let Some(wrong) = wrong {
+                        self.view.warn(wrong);
+                    }
                     let news = match setups.as_slice() {
                         [] => continue,
                         [one] => format!("Imported “{}”.", one.name),
@@ -408,20 +451,23 @@ impl App {
                     let mut acts = vec![];
                     match self.view.import(setups, &mut acts) {
                         Ok(()) => self.view.news = Some(news),
-                        Err(error) => self.view.notice = Some(error),
+                        Err(error) => self.view.warn(error),
                     }
                     if !acts.is_empty() {
                         self.cancel_choosing();
                     }
                 }
                 Shared::Exported(news) => self.view.news = Some(news),
-                Shared::Failed(error) => self.view.notice = Some(error),
+                Shared::Failed(error) => self.view.warn(error),
                 Shared::Cancelled => {}
             }
         }
         let dropped = ctx.input(|input| input.raw.dropped_files.clone());
         let paths: Vec<_> = dropped.iter().map(|file| file.path().to_path_buf()).collect();
-        if !paths.is_empty() && !self.asking {
+        if !paths.is_empty() && self.asking {
+            let text = "Close the window for choosing a file first, and then drop the files again.";
+            self.view.warn(text.into());
+        } else if !paths.is_empty() {
             self.asking = true;
             share::import_files(paths, self.when_shared(ctx));
         }
@@ -478,34 +524,48 @@ impl App {
         }
     }
 
-    /// Makes the window as high as what it shows, and brings it back from a missing screen.
+    /// Makes the window as large as what it shows, and keeps it on the screen.
     fn place(&mut self, ctx: &Context) {
-        let (screen, outer, scale) = ctx.input(|input| {
-            let viewport = input.viewport();
-            (viewport.monitor_size, viewport.outer_rect, input.pixels_per_point())
-        });
-        let highest = screen.map_or(f32::INFINITY, |size| size.y - 90.0);
-        let size = vec2(self.view.width(), self.view.height.min(highest).round());
-        // Not after a run, when the panel makes room for a window that has its own place.
-        let wider = if self.size.x > 0.0 { size.x - self.size.x } else { 0.0 };
-        if size.y > 0.0 && size != self.size {
+        let viewport = ctx.input(|input| input.viewport().clone());
+        let scale = ctx.pixels_per_point();
+        let (Some(outer), Some(inner)) = (viewport.outer_rect, viewport.inner_rect) else { return };
+        if viewport.minimized == Some(true) || self.view.height <= 0.0 {
+            return;
+        }
+        // Right after a run it is still becoming a normal window again.
+        let after_run = self.normal.filter(|_| self.size == Vec2::ZERO);
+        let (mut old, inner) = after_run.unwrap_or((outer, inner.size()));
+        let title = old.center_top() * scale;
+        // The screen that it was on is gone.
+        let is_lost =
+            self.normal.is_none() && !platform::on_screen((title.x as i32, title.y as i32 + 10));
+        if is_lost {
+            old = Rect::from_min_size(egui::pos2(80.0, 80.0), old.size());
+        }
+        let area = old * scale;
+        let edges =
+            (area.left() as i32, area.top() as i32, area.right() as i32, area.bottom() as i32);
+        let free =
+            platform::free_area(edges).map_or(Rect::EVERYTHING, |(left, top, right, bottom)| {
+                let corner = |x: i32, y: i32| egui::pos2(x as f32, y as f32) / scale;
+                Rect::from_min_max(corner(left, top), corner(right, bottom))
+            });
+        // All of it can be seen when Clickwork opens, wherever it was.
+        let (old, inner) = if self.normal.is_none() {
+            (Rect::from_min_size(old.min, old.size() - inner), Vec2::ZERO)
+        } else {
+            (old, inner)
+        };
+        let wanted = vec2(self.view.width(), self.view.height);
+        let (size, place) = place::fit(old, inner, wanted, free);
+        if size != self.size {
             self.size = size;
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-        }
-        let Some(outer) = outer else { return };
-        // A list of steps that would stick out of the screen is moved back onto it.
-        let right = (outer.right_top() + vec2(wider, 10.0)) * scale;
-        if self.placed && wider > 0.0 && !platform::on_screen((right.x as i32, right.y as i32)) {
-            let left = (outer.left() - wider).max(0.0);
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(left, outer.top())));
-        }
-        if !self.placed {
-            self.placed = true;
-            let title = outer.center_top() * scale;
-            if !platform::on_screen((title.x as i32, title.y as i32 + 10)) {
-                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(80.0, 80.0)));
+            if is_lost || place != old.min {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(place));
             }
-        } else if ctx.input(|input| input.viewport().minimized) != Some(true) {
+        } else {
+            self.normal = Some((outer, inner));
             self.view.settings.window = Some((outer.left().round(), outer.top().round()));
         }
     }
@@ -514,7 +574,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.receive();
+        self.receive(&ctx);
         let was_idle = self.view.status.state == State::Idle;
         self.view.status = self.controls.status();
         let idle = self.view.status.state == State::Idle;
@@ -522,6 +582,13 @@ impl eframe::App for App {
         let choosing_key = !matches!(self.view.choosing, None | Some(Choosing::Spot));
         if self.view.choosing.is_some() && (!idle || choosing_key && !ctx.input(|i| i.focused)) {
             self.cancel_choosing();
+        }
+        // Esc can't do this, because it can be the chosen key.
+        if choosing_key && self.view.choosing.is_some() {
+            match LONGEST_CHOICE.checked_sub(self.asked.elapsed()) {
+                Some(left) => ctx.request_repaint_after(left),
+                None => self.cancel_choosing(),
+            }
         }
         if idle {
             self.view.trying = false;
