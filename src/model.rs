@@ -359,6 +359,20 @@ impl Problem {
 }
 
 impl Setup {
+    /// What the window can't show or change, so only in a file that was made by hand.
+    pub fn damage(&self) -> Option<&'static str> {
+        let nested = |step: &Step| step.kind == Kind::Group || !step.steps.is_empty();
+        if self.order.iter().any(|step| step.steps.iter().any(nested)) {
+            Some("a group in a group")
+        } else if self.beside.iter().any(|step| !step.presses() || !step.steps.is_empty()) {
+            Some("a wait or group at the same time as the others")
+        } else if self.steps().any(|(step, _)| !(1..=3).contains(&step.clicks)) {
+            Some("a number of clicks other than 1, 2 or 3")
+        } else {
+            None
+        }
+    }
+
     /// The only step, if there is nothing more to it than what the simple window shows.
     pub fn simple(&self) -> Option<&Step> {
         match self.order.as_slice() {

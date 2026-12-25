@@ -1,7 +1,10 @@
 //! Keeps the settings on disk. A save writes a new file and then swaps it in, so that a crash or a
 //! full disk can't damage the old one.
 
-use crate::model::{Key, Setup};
+use crate::{
+    library::Library,
+    model::{Key, Setup},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -12,14 +15,16 @@ use std::{
     thread::JoinHandle,
 };
 
-/// 1 had a single step, with everything in `setup` itself.
-const VERSION: u32 = 2;
+/// 1 had a single step, with everything in `setup` itself. 2 had one setup.
+pub const VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub version: u32,
+    /// The setup as it is now, saved under a name or not.
     pub setup: Setup,
+    pub library: Library,
     pub hotkey: Key,
     /// Seconds between clicking Start and the first press.
     pub countdown: u32,
@@ -34,6 +39,7 @@ impl Default for Settings {
         Self {
             version: VERSION,
             setup: Setup::default(),
+            library: Library::default(),
             hotkey: Key::new(0x40),
             countdown: 3,
             window: None,
@@ -100,7 +106,9 @@ fn read(path: &Path) -> File {
                 serde_json::from_value(if header.version < 2 { with_steps(value) } else { value })
             })
             .map_or(File::Damaged, |mut settings: Settings| {
+                settings.version = VERSION;
                 settings.setup.repair();
+                settings.library.repair();
                 File::Good(Box::new(settings))
             }),
         Err(_) => File::Damaged,
@@ -270,7 +278,7 @@ mod tests {
     fn a_newer_file_is_never_overwritten() {
         let folder = test_folder("newer");
         fs::create_dir_all(&folder).unwrap();
-        let newer = br#"{"version":3,"setup":{"steps":[]}}"#;
+        let newer = br#"{"version":4,"setup":{"steps":[]}}"#;
         fs::write(folder.join("settings.json"), newer).unwrap();
         assert_eq!(load(&folder), (Settings::default(), Some(Notice::Newer)));
         assert!(save(&folder, &with_interval(1)).is_err());
@@ -318,6 +326,31 @@ mod tests {
         save(&folder, &expected).unwrap();
         assert_eq!(fs::read(folder.join("settings.old.json")).unwrap(), old, "the old one is kept");
         assert_eq!(load(&folder), (expected, None));
+    }
+
+    #[test]
+    fn a_file_from_before_there_were_names_is_kept() {
+        let folder = test_folder("version-2");
+        fs::create_dir_all(&folder).unwrap();
+        let old = br#"{"version":2,"setup":{"order":[{"id":1,"interval_ms":7,"times":100}]}}"#;
+        fs::write(folder.join("settings.json"), old).unwrap();
+        assert_eq!(load(&folder), (Settings { window: None, ..with_interval(7) }, None));
+    }
+
+    #[test]
+    fn named_setups_and_their_drafts_come_back() {
+        let folder = test_folder("names");
+        let mut settings = with_interval(1);
+        settings.library.save_as("Mining", &settings.setup);
+        settings.setup.order[0].interval_ms = 2;
+        settings.library.open_new(&mut settings.setup);
+        save(&folder, &settings).unwrap();
+        let (loaded, notice) = load(&folder);
+        assert_eq!((&loaded, notice), (&settings, None));
+        assert_eq!(loaded.library.setups[0].latest().order[0].interval_ms, 2);
+        settings.library.open = Some(9);
+        save(&folder, &settings).unwrap();
+        assert_eq!(load(&folder).0.library.open, None);
     }
 
     #[test]
