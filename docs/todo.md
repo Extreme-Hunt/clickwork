@@ -1,6 +1,7 @@
 # Status
 
-The interface is reviewed and changed, on the branch `ui-review`, waiting for the owner: [plan](plans/2026-12-25-ui-review.md).
+The interface is reviewed, changed and merged: [plan](plans/2026-12-25-ui-review.md). Still to do for it: the tests with real input,
+and choosing a key with the keyboard in the real app.
 Fixes after a review of everything are done and merged: [plan](plans/2026-12-25-review-fixes.md).
 Stage 3, setups, updates and the first release, is built and merged, but not published: [plan](plans/2026-12-25-stage-3.md). Publishing waits for the owner.
 Stage 2, steps, is done: [plan](plans/2026-12-25-stage-2.md).
