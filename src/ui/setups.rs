@@ -1,0 +1,259 @@
+//! The row at the top: which setup is open, and what can be done with it.
+
+use super::{
+    Act, View,
+    theme::{focus_ring, palette},
+    widgets::{ROW, button, menu},
+};
+use crate::{
+    edit::History,
+    library::{LONGEST_NAME, Named, clean},
+    model::Setup,
+};
+use eframe::egui::{Align, Button, Id, Key, Layout, RichText, ScrollArea, TextEdit, Ui, vec2};
+
+/// The user is typing a name.
+pub(super) struct Naming {
+    text: String,
+    /// A new name for the open setup, instead of saving it as another one.
+    rename: bool,
+    /// The field still has to get the keyboard focus.
+    fresh: bool,
+}
+
+impl View {
+    pub(super) fn show_header(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        if self.naming.is_some() {
+            self.show_naming(ui);
+            return;
+        }
+        ui.horizontal(|ui| {
+            self.show_setup_menu(ui, acts);
+            let changed = self.settings.library.is_changed(&self.settings.setup);
+            if changed {
+                ui.label(RichText::new("Not saved").color(palette(ui).quiet));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.show_more_menu(ui, acts);
+                if ui.add_enabled_ui(changed, |ui| button(ui, "Save")).inner.clicked() {
+                    self.save();
+                }
+            });
+        });
+    }
+
+    fn show_setup_menu(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        let library = &self.settings.library;
+        let name = library.current().map(|named| named.name.clone());
+        let shown = name.as_deref().map_or("New setup".into(), |name| short(name, 20));
+        // Behind the names in the menu, so that nothing changes while it is drawn.
+        let mut open = None;
+        let entries: Vec<(usize, String, bool)> = library
+            .setups
+            .iter()
+            .enumerate()
+            .map(|(i, named)| {
+                let is_open = library.open == Some(i);
+                let changed = if is_open {
+                    library.is_changed(&self.settings.setup)
+                } else {
+                    named.draft.is_some()
+                };
+                let end = if changed { ", not saved" } else { "" };
+                (i, short(&named.name, 40) + end, is_open)
+            })
+            .collect();
+        menu(ui, &shown, |ui| {
+            if !entries.is_empty() {
+                ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    for (i, name, is_open) in &entries {
+                        if ui.add(Button::selectable(*is_open, name)).clicked() {
+                            open = Some(*i);
+                            ui.close();
+                        }
+                    }
+                });
+                ui.separator();
+            }
+            if ui.button("New").clicked() {
+                self.change_setup(acts, |view| {
+                    view.settings.library.open_new(&mut view.settings.setup);
+                });
+            }
+            if ui.button("Save as…").clicked() {
+                self.ask_name(false);
+            }
+            if name.is_some() {
+                if ui.button("Rename…").clicked() {
+                    self.ask_name(true);
+                }
+                if ui.button("Duplicate").clicked() {
+                    self.settings.library.duplicate(&self.settings.setup);
+                }
+                let changed = self.settings.library.is_changed(&self.settings.setup);
+                if changed && ui.button("Go back to how it was saved").clicked() {
+                    // This one can be undone, as it is the same setup.
+                    self.settings.library.revert(&mut self.settings.setup);
+                    self.refresh_fields();
+                }
+                if ui.button("Delete").clicked() {
+                    self.change_setup(acts, |view| {
+                        let deleted = view.settings.library.delete(&mut view.settings.setup);
+                        view.deleted.extend(deleted);
+                    });
+                }
+            }
+            if let Some(last) = self.deleted.last()
+                && ui.button(format!("Bring back “{}”", short(&last.name, 30))).clicked()
+            {
+                let last = self.deleted.pop();
+                self.insert(last.into_iter().collect(), acts);
+            }
+        });
+        if let Some(at) = open.filter(|at| self.settings.library.open != Some(*at)) {
+            self.change_setup(acts, |view| {
+                view.settings.library.open(at, &mut view.settings.setup);
+            });
+        }
+    }
+
+    fn show_more_menu(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        menu(ui, "More", |ui| {
+            for (name, act) in [
+                ("Import…", Act::Import),
+                ("Export this setup…", Act::Export { all: false }),
+                ("Export all setups…", Act::Export { all: true }),
+            ] {
+                let can =
+                    act != Act::Export { all: true } || !self.settings.library.setups.is_empty();
+                if ui.add_enabled(can, Button::new(name)).clicked() {
+                    acts.push(act);
+                }
+            }
+            ui.separator();
+            if crate::update::is_possible() {
+                if ui.button("Check for updates").clicked() {
+                    acts.push(Act::CheckForUpdate);
+                }
+                let daily = &mut self.settings.look_for_updates;
+                ui.checkbox(daily, "Check once a day");
+                ui.separator();
+            }
+            if ui.button("Open the log").clicked() {
+                acts.push(Act::OpenLog);
+            }
+            ui.label(
+                RichText::new(concat!("Clickwork ", env!("CARGO_PKG_VERSION")))
+                    .color(palette(ui).quiet),
+            );
+        });
+    }
+
+    fn show_naming(&mut self, ui: &mut Ui) {
+        let Some(naming) = &mut self.naming else { return };
+        let label = "Name of the setup";
+        let name = clean(&naming.text);
+        let taken = self.settings.library.is_taken(&name, naming.rename);
+        let good = !taken && !naming.text.trim().is_empty();
+        let (mut done, mut cancel) = (false, false);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                cancel = button(ui, "Cancel").clicked();
+                let verb = if naming.rename { "Rename" } else { "Save" };
+                done = ui.add_enabled_ui(good, |ui| button(ui, verb)).inner.clicked();
+                let width = ui.available_width().min(400.0);
+                let field = TextEdit::singleline(&mut naming.text)
+                    .id(Id::unique(label))
+                    .hint_text(label)
+                    .char_limit(LONGEST_NAME)
+                    .margin(vec2(10.0, 8.0))
+                    .min_size(vec2(width, ROW));
+                let response = ui.add_sized([width, ROW], field);
+                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+                if std::mem::take(&mut naming.fresh) {
+                    response.request_focus();
+                }
+                if response.has_focus() {
+                    focus_ring(ui, response.rect, palette(ui).accent, 8);
+                }
+                if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                    done |= good;
+                    if !good {
+                        response.request_focus();
+                    }
+                }
+                cancel |= ui.input(|input| input.key_pressed(Key::Escape));
+            });
+        });
+        if taken {
+            let text = "There is already a setup with this name.";
+            ui.label(RichText::new(text).color(palette(ui).error));
+        }
+        if done {
+            if naming.rename {
+                self.settings.library.rename(&name);
+            } else {
+                self.settings.library.save_as(&name, &self.settings.setup);
+            }
+        }
+        if done || cancel {
+            self.naming = None;
+            // Not the name field anymore, which would keep the shortcuts off.
+            ui.memory_mut(|memory| memory.surrender_focus(Id::unique(label)));
+        }
+    }
+
+    /// Saves under the name that it has, or asks for one.
+    pub(super) fn save(&mut self) {
+        if !self.settings.library.save(&self.settings.setup) {
+            self.ask_name(false);
+        }
+    }
+
+    fn ask_name(&mut self, rename: bool) {
+        let name = self.settings.library.current().map(|named| named.name.clone());
+        self.naming = Some(Naming { text: name.unwrap_or_default(), rename, fresh: true });
+    }
+
+    /// For what puts another setup in the window.
+    fn change_setup(&mut self, acts: &mut Vec<Act>, change: impl FnOnce(&mut Self)) {
+        change(self);
+        if self.choosing.is_some() {
+            acts.push(Act::CancelChoosing);
+        }
+        self.history = History::new(self.settings.setup.clone());
+        self.selected =
+            self.settings.setup.steps().next().map(|(step, _)| step.id).unwrap_or_default();
+        self.refresh_fields();
+    }
+
+    /// Adds setups from a file and opens the first one.
+    pub fn insert(&mut self, setups: Vec<Named>, acts: &mut Vec<Act>) {
+        self.change_setup(acts, |view| {
+            view.settings.library.insert(setups, &mut view.settings.setup);
+        });
+    }
+
+    /// What goes into an exported file: everything as it looks when it is opened.
+    pub fn exported(&self, all: bool) -> Vec<(String, Setup)> {
+        let library = &self.settings.library;
+        if all {
+            let latest = |(i, named): (usize, &Named)| {
+                let is_open = library.open == Some(i);
+                let setup = if is_open { &self.settings.setup } else { named.latest() };
+                (named.name.clone(), setup.clone())
+            };
+            return library.setups.iter().enumerate().map(latest).collect();
+        }
+        let name = library.current().map_or("Setup", |named| &named.name);
+        vec![(name.into(), self.settings.setup.clone())]
+    }
+}
+
+fn short(name: &str, longest: usize) -> String {
+    if name.chars().count() <= longest {
+        return name.into();
+    }
+    let start: String = name.chars().take(longest - 1).collect();
+    format!("{}…", start.trim_end())
+}

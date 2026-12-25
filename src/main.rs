@@ -1,18 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use clickwork::{
+    log,
     model::{Setup, StopRule},
     platform::{self, Event, Instance, Listener, Panel},
     runner::{Controls, Runner, State},
+    share::{self, Shared},
     store::{self, Notice, Saver, Settings},
-    ui::{Act, Choosing, PANEL_WIDTH, View, theme},
+    ui::{Act, Choosing, PANEL_WIDTH, Update, View, theme},
+    update::{self, Files},
+    updating::{self, News, Updater},
 };
 use eframe::egui::{
     self, Context, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, WindowLevel, vec2,
 };
+use rfd::FileDialog;
 use std::{
+    cell::Cell,
     io,
-    sync::mpsc::{self, Receiver},
+    rc::Rc,
+    sync::mpsc::{self, Receiver, Sender},
     time::Duration,
 };
 
@@ -23,13 +30,18 @@ fn main() -> eframe::Result {
     platform::init();
     let name = &title();
     let Some(instance) = Instance::claim(name) else { return Ok(()) };
+    let folder = store::folder();
+    std::fs::create_dir_all(&folder).ok();
+    log::start(&folder);
+    log::write(&format!("Clickwork {} started", update::VERSION));
+    let updated = Rc::new(Cell::new(None));
     let icon = include_bytes!("../assets/icon/linux/256x256/clickwork.png");
     let viewport = ViewportBuilder::default()
         .with_title(name)
         .with_icon(eframe::icon_data::from_png_bytes(icon).unwrap_or_default())
         .with_resizable(false)
         .with_maximize_button(false);
-    let (settings, notice) = store::load(&store::folder());
+    let (settings, notice) = store::load(&folder);
     let viewport = viewport.with_inner_size([View::new(settings.clone()).width(), 720.0]);
     let viewport = match settings.window {
         Some((x, y)) => viewport.with_position([x, y]),
@@ -37,29 +49,49 @@ fn main() -> eframe::Result {
     };
     let centered = settings.window.is_none();
     let options = eframe::NativeOptions { viewport, centered, ..Default::default() };
-    eframe::run_native(
+    let result = eframe::run_native(
         name,
         options,
-        Box::new(move |creation| {
-            let ctx = creation.egui_ctx.clone();
-            theme::set_up(&ctx);
-            instance.on_show({
-                let ctx = ctx.clone();
-                move || {
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
-                    ctx.request_repaint();
-                }
-            });
-            Ok(Box::new(App::new(&ctx, settings, notice, instance)?))
+        Box::new({
+            let updated = updated.clone();
+            move |creation| {
+                let ctx = creation.egui_ctx.clone();
+                theme::set_up(&ctx);
+                instance.on_show({
+                    let ctx = ctx.clone();
+                    move || {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        ctx.request_repaint();
+                    }
+                });
+                Ok(Box::new(App::new(&ctx, settings, notice, instance, updated)?))
+            }
         }),
-    )
+    );
+    match &result {
+        Ok(()) => log::write("Clickwork closed"),
+        Err(error) => log::write(&format!("The window doesn't work: {error}")),
+    }
+    if let Some(files) = updated.take() {
+        let settings = folder.join(store::FILE);
+        update::keep(&settings);
+        if !files.start() {
+            log::write("The new version doesn't start, so this one is put back");
+            update::bring_back(&settings);
+            files.go_back();
+        }
+    }
+    result
 }
 
 /// A copy for testing runs beside the usual one.
+fn is_test() -> bool {
+    std::env::var_os("CLICKWORK_DIR").is_some()
+}
+
 fn title() -> String {
-    let test = std::env::var_os("CLICKWORK_DIR").is_some();
-    if test { "Clickwork test" } else { "Clickwork" }.into()
+    if is_test() { "Clickwork test" } else { "Clickwork" }.into()
 }
 
 struct App {
@@ -69,12 +101,21 @@ struct App {
     events: Receiver<Event>,
     saves: Receiver<Option<io::Error>>,
     saved: Settings,
+    /// Files that were read or written.
+    shared: (Sender<Shared>, Receiver<Shared>),
+    /// A window that asks for a file is open.
+    asking: bool,
     armed: Option<Setup>,
     /// The size that the window was last given.
     size: Vec2,
     placed: bool,
     panel: Option<Panel>,
     closing: Option<Panel>,
+    updater: Updater,
+    /// Set when the new version has to be started after this one has closed.
+    updated: Rc<Cell<Option<Files>>>,
+    /// How often the window has been drawn, until it is known to work.
+    drawn: u32,
     // Closed in this order: first everything is released, then the settings are written.
     _runner: Runner,
     saver: Saver,
@@ -87,9 +128,9 @@ impl App {
         settings: Settings,
         notice: Option<Notice>,
         instance: Instance,
+        updated: Rc<Cell<Option<Files>>>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let folder = store::folder();
-        std::fs::create_dir_all(&folder).ok();
         let repaint = {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
@@ -135,9 +176,26 @@ impl App {
                 "Your settings are from a newer Clickwork. They are left alone, so changes made \
                  here aren't saved.",
             ),
+            None if update::has_failed() => {
+                Some("The new version didn't start, so this one is back. Nothing was lost.")
+            }
             None => None,
         }
         .map(Into::into);
+        if let Some(notice) = &view.notice {
+            log::write(notice);
+        }
+        let mut updater = Updater::new(std::env::current_exe()?, {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        });
+        let now = updating::now();
+        let due = settings.look_for_updates && updating::is_due(settings.looked_at, now);
+        // Not in a copy for testing, nor right after an update that didn't work.
+        if due && update::is_possible() && !is_test() && !update::has_failed() {
+            view.settings.looked_at = now;
+            updater.check(false);
+        }
         Ok(Self {
             view,
             controls,
@@ -145,11 +203,16 @@ impl App {
             events,
             saves,
             saved: settings,
+            shared: mpsc::channel(),
+            asking: false,
             armed: None,
             size: Vec2::ZERO,
             placed: false,
             panel: None,
             closing: None,
+            updater,
+            updated,
+            drawn: 0,
             _runner: runner,
             saver,
             _instance: instance,
@@ -174,12 +237,14 @@ impl App {
         }
         for error in self.saves.try_iter().flatten() {
             if self.view.notice.is_none() {
-                self.view.notice = Some(format!("Your settings could not be saved: {error}"));
+                let notice = format!("Your settings could not be saved: {error}");
+                log::write(&notice);
+                self.view.notice = Some(notice);
             }
         }
     }
 
-    fn act(&mut self, act: Act, ctx: &Context) {
+    fn act(&mut self, act: Act, ctx: &Context, frame: &eframe::Frame) {
         match act {
             Act::Start => {
                 if let Some(setup) = self.view.ready() {
@@ -213,6 +278,130 @@ impl App {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
+            Act::Import | Act::Export { .. } if self.asking => {}
+            Act::Import => {
+                self.asking = true;
+                share::import_with(FileDialog::new().set_parent(frame), self.when_shared(ctx));
+            }
+            Act::Export { all } => {
+                self.asking = true;
+                let dialog = FileDialog::new().set_parent(frame);
+                share::export_with(dialog, self.view.exported(all), all, self.when_shared(ctx));
+            }
+            Act::OpenLog => {
+                if !platform::open(&store::folder().join(log::FILE)) {
+                    self.view.notice = Some("The log can't be opened.".into());
+                }
+            }
+            Act::CheckForUpdate => {
+                self.view.update = Update::Checking;
+                self.view.news = None;
+                self.view.settings.looked_at = updating::now();
+                self.updater.check(true);
+            }
+            Act::GetUpdate => {
+                if let Update::Found(release) = &self.view.update {
+                    let release = release.clone();
+                    self.view.notice = None;
+                    self.view.update = Update::Loading(release.clone(), 0.0);
+                    self.updater.get(release);
+                }
+            }
+            Act::CancelUpdate => self.updater.cancel(),
+            Act::Restart => self.restart(ctx),
+        }
+    }
+
+    /// Follows the updater. An update never closes Clickwork during a run.
+    fn follow_update(&mut self, ctx: &Context, idle: bool) {
+        while let Ok(news) = self.updater.news.try_recv() {
+            match (news, self.view.update.clone()) {
+                (News::Checked(result), _) => {
+                    self.updater.done();
+                    let asked = std::mem::take(&mut self.updater.asked);
+                    let (update, news, notice) = updating::found(result, asked);
+                    self.view.update = update;
+                    self.view.news = news.or(self.view.news.take());
+                    self.view.notice = notice.or(self.view.notice.take());
+                }
+                (News::Loading(part), Update::Loading(release, _)) => {
+                    self.view.update = Update::Loading(release, part);
+                }
+                (News::Loading(_), _) => {}
+                (News::Prepared(result), Update::Loading(release, _)) => {
+                    self.updater.done();
+                    self.view.update = match result {
+                        Ok(()) => Update::Ready(release),
+                        Err(error) => {
+                            if !self.updater.is_cancelled() {
+                                self.view.notice = Some(error);
+                            }
+                            Update::Found(release)
+                        }
+                    };
+                    let is_ready = matches!(self.view.update, Update::Ready(_));
+                    if is_ready && idle && self.view.choosing.is_none() {
+                        self.restart(ctx);
+                    }
+                }
+                (News::Prepared(_), _) => self.updater.done(),
+            }
+        }
+    }
+
+    fn restart(&mut self, ctx: &Context) {
+        match self.updater.files.swap() {
+            Ok(()) => {
+                log::write("Restarting into the new version");
+                self.updated.set(Some(self.updater.files.clone()));
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Err(error) => {
+                log::write(&error);
+                self.view.notice = Some(error);
+                self.view.update = Update::None;
+            }
+        }
+    }
+
+    fn when_shared(&self, ctx: &Context) -> impl FnOnce(Shared) + Send + use<> {
+        let (sender, ctx) = (self.shared.0.clone(), ctx.clone());
+        move |shared| {
+            let _ = sender.send(shared);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Takes in what was read from files, and files that are dropped on the window.
+    fn share(&mut self, ctx: &Context) {
+        while let Ok(shared) = self.shared.1.try_recv() {
+            self.asking = false;
+            match shared {
+                Shared::Imported(setups, wrong) => {
+                    self.view.notice = wrong;
+                    self.view.news = match setups.as_slice() {
+                        [] => None,
+                        [one] => Some(format!("Imported “{}”.", one.name)),
+                        more => Some(format!("Imported {} setups.", more.len())),
+                    };
+                    if !setups.is_empty() {
+                        let mut acts = vec![];
+                        self.view.insert(setups, &mut acts);
+                        if !acts.is_empty() {
+                            self.cancel_choosing();
+                        }
+                    }
+                }
+                Shared::Exported(news) => self.view.news = Some(news),
+                Shared::Failed(error) => self.view.notice = Some(error),
+                Shared::Cancelled => {}
+            }
+        }
+        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
+        let paths: Vec<_> = dropped.iter().map(|file| file.path().to_path_buf()).collect();
+        if !paths.is_empty() && !self.asking {
+            self.asking = true;
+            share::import_files(paths, self.when_shared(ctx));
         }
     }
 
@@ -301,7 +490,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive();
         let was_idle = self.view.status.state == State::Idle;
@@ -319,8 +508,13 @@ impl eframe::App for App {
         if panel && ui.interact(ui.max_rect(), ui.scope_id(), egui::Sense::drag()).drag_started() {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
+        // Not in the middle of a run, which shows the setup that it runs.
+        if idle {
+            self.share(&ctx);
+        }
+        self.follow_update(&ctx, idle);
         for act in self.view.show(ui) {
-            self.act(act, &ctx);
+            self.act(act, &ctx, frame);
         }
         self.show_panel(&ctx, panel);
         // Coming back from the panel takes a frame, in which the place is still that of the panel.
@@ -333,6 +527,14 @@ impl eframe::App for App {
         }
         if !idle {
             ctx.request_repaint_after(FRAME);
+        }
+        // A few times without a problem, so this version works.
+        if self.drawn < 5 {
+            self.drawn += 1;
+            if self.drawn == 5 {
+                self.updater.files.clone().finish();
+            }
+            ctx.request_repaint();
         }
         // The hotkey does nothing while something is being chosen.
         let ready = self.view.ready().filter(|_| self.view.choosing.is_none()).cloned();

@@ -3,6 +3,7 @@
 
 use crate::{
     engine::{Command, Engine, Next, Progress},
+    log,
     model::{Edge, Input, Setup, Step},
     platform::{
         Alarm, Blocked, Clock, Sender, Target, cursor, missed_releases, run_ended, run_started,
@@ -247,6 +248,8 @@ impl Worker {
                 self.release();
                 self.remove_note();
                 run_ended();
+                let presses = lock(&self.shared.status).progress.total;
+                log::write(&format!("Run ended: {end:?}, after {presses} presses"));
                 // Idle has to be visible before the next run can begin.
                 self.set_state(State::Idle, Some(end));
                 lock(&self.shared.order).active = false;
@@ -267,6 +270,8 @@ impl Worker {
         let start = Instant::now() + delay;
         lock(&self.shared.status).progress = Progress::default();
         run_started(setup.watched());
+        let (order, beside) = (setup.order.len(), setup.beside.len());
+        log::write(&format!("Run started: {order} steps in order, {beside} at the same time"));
         if !delay.is_zero() {
             self.set_state(State::Countdown(start), None);
             while let Some(left) = start.checked_duration_since(Instant::now()) {

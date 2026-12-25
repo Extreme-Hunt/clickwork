@@ -28,6 +28,9 @@ pub struct Settings {
     pub hotkey: Key,
     /// Seconds between clicking Start and the first press.
     pub countdown: u32,
+    pub look_for_updates: bool,
+    /// When it last looked, in seconds since 1970.
+    pub looked_at: u64,
     /// Where the window was, in points.
     pub window: Option<(f32, f32)>,
     /// Where the panel was that shows a run.
@@ -42,6 +45,8 @@ impl Default for Settings {
             library: Library::default(),
             hotkey: Key::new(0x40),
             countdown: 3,
+            look_for_updates: true,
+            looked_at: 0,
             window: None,
             panel: None,
         }
@@ -79,7 +84,7 @@ fn folder_for(
     }
 }
 
-const FILE: &str = "settings.json";
+pub const FILE: &str = "settings.json";
 const BACKUP: &str = "settings.old.json";
 
 enum File {
@@ -152,6 +157,13 @@ pub fn load(folder: &Path) -> (Settings, Option<Notice>) {
     (Settings::default(), Some(Notice::Reset))
 }
 
+/// Writes a file and waits until it is really on the disk.
+pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut output = fs::File::create(path)?;
+    output.write_all(bytes)?;
+    output.sync_all()
+}
+
 /// Writes the settings, and keeps the previous file as a backup.
 pub fn save(folder: &Path, settings: &Settings) -> io::Result<()> {
     fs::create_dir_all(folder)?;
@@ -160,10 +172,7 @@ pub fn save(folder: &Path, settings: &Settings) -> io::Result<()> {
     if matches!(current, File::Newer) {
         return Err(io::Error::other("the settings were saved by a newer version of Clickwork"));
     }
-    let mut output = fs::File::create(&new)?;
-    output.write_all(&serde_json::to_vec_pretty(settings)?)?;
-    output.sync_all()?;
-    drop(output);
+    write(&new, &serde_json::to_vec_pretty(settings)?)?;
     if matches!(current, File::Good(_)) {
         fs::rename(&file, folder.join(BACKUP))?;
     }

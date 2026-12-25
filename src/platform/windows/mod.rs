@@ -6,13 +6,14 @@ mod send;
 mod target;
 
 pub use clock::{Alarm, Clock};
-pub use instance::{Instance, restart_as_admin};
+pub use instance::{Instance, open, restart_as_admin};
 pub use listen::{Event, Listener, missed_releases, run_ended, run_started};
 pub use panel::Panel;
 pub use send::{Sender, TAG, cursor};
 pub use target::{Target, on_screen};
 
 use crate::model::Key;
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::{
     HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
     Input::KeyboardAndMouse::{GetKeyNameTextW, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW},
@@ -22,6 +23,13 @@ use windows::Win32::UI::{
 pub fn init() {
     // Fails if it has been set already, which is fine.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+/// The date and time here, such as 2026-12-31 23:59:59.
+pub fn local_time() -> String {
+    let t = unsafe { GetLocalTime() };
+    let (date, time) = ((t.wYear, t.wMonth, t.wDay), (t.wHour, t.wMinute, t.wSecond));
+    format!("{}-{:02}-{:02} {:02}:{:02}:{:02}", date.0, date.1, date.2, time.0, time.1, time.2)
 }
 
 /// The name of a key on the current keyboard layout.

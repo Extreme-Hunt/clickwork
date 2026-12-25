@@ -14,23 +14,30 @@ use crate::{
     words::{grouped, time},
 };
 use eframe::egui::{
-    Align, Align2, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
-    WidgetInfo, accesskit::Role, pos2, vec2,
+    Align, Align2, Color32, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke,
+    StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
+
+fn show_message(ui: &mut Ui, message: &mut Option<String>, color: Color32) {
+    let Some(text) = message.clone() else { return };
+    ui.horizontal_top(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            if button(ui, "Close").clicked() {
+                *message = None;
+            }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.label(RichText::new(text).color(color));
+            });
+        });
+    });
+}
 
 impl View {
     pub(super) fn show_notice(&mut self, ui: &mut Ui) {
-        let Some(notice) = self.notice.clone() else { return };
-        ui.horizontal_top(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if button(ui, "Close").clicked() {
-                    self.notice = None;
-                }
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.label(RichText::new(notice).color(palette(ui).error));
-                });
-            });
-        });
+        let error = palette(ui).error;
+        show_message(ui, &mut self.notice, error);
+        let text = palette(ui).text;
+        show_message(ui, &mut self.news, text);
     }
 
     pub(super) fn show_start(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {

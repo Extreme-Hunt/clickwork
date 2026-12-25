@@ -5,11 +5,14 @@ mod editor;
 mod list;
 mod running;
 mod settings;
+mod setups;
 pub mod theme;
+mod update;
 mod widgets;
 
 use crate::{
     edit::History,
+    library::Named,
     model::{Combo, Input, Kind, Problem, Setup, Source, Step, Trigger, fits_hotkey},
     platform::{key_name, on_screen},
     runner::{State, Status},
@@ -17,6 +20,7 @@ use crate::{
     words::parse_number,
 };
 use eframe::egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, ScrollArea, Ui, vec2};
+pub use update::Update;
 
 /// How wide the window is with one step, and with a list of steps.
 pub const WIDTH: f32 = 440.0;
@@ -36,6 +40,16 @@ pub enum Act {
     Choose(Choosing),
     CancelChoosing,
     RestartAsAdmin,
+    Import,
+    Export {
+        all: bool,
+    },
+    OpenLog,
+    CheckForUpdate,
+    GetUpdate,
+    CancelUpdate,
+    /// Into the version that is ready.
+    Restart,
 }
 
 /// What the user is choosing outside the window. All but the hotkey are for the selected step.
@@ -88,6 +102,9 @@ pub struct View {
     pub choosing: Option<Choosing>,
     /// Something that went wrong, until it is closed.
     pub notice: Option<String>,
+    /// Something that went well, until it is closed.
+    pub news: Option<String>,
+    pub update: Update,
     /// The run is a single round, shown in the list instead of in the panel.
     pub trying: bool,
     /// How high the window has to be to show everything.
@@ -104,6 +121,9 @@ pub struct View {
     /// The numbers in the fields belong to this step.
     fields: Fields,
     history: History,
+    naming: Option<setups::Naming>,
+    /// They can be brought back until Clickwork closes.
+    deleted: Vec<Named>,
     problems: Vec<(Option<u32>, Problem)>,
 }
 
@@ -120,6 +140,10 @@ impl View {
             status: Status::default(),
             choosing: None,
             notice: None,
+            news: None,
+            update: Update::None,
+            naming: None,
+            deleted: vec![],
             trying: false,
             height: 0.0,
             panel_height: 0.0,
@@ -195,6 +219,9 @@ impl View {
             Frame::new().inner_margin(Margin::same(MARGIN)).show(ui, |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     self.show_notice(ui);
+                    ui.add_enabled_ui(!self.trying, |ui| self.show_update(ui, &mut acts));
+                    ui.add_enabled_ui(!self.trying, |ui| self.show_header(ui, &mut acts));
+                    ui.add_space(GAP);
                     if self.list {
                         self.show_list_and_editor(ui, &mut acts);
                     } else {
@@ -282,7 +309,7 @@ impl View {
     }
 
     fn use_shortcuts(&mut self, ui: &Ui) {
-        if self.trying || self.choosing.is_some() {
+        if self.trying || self.choosing.is_some() || self.naming.is_some() {
             return;
         }
         let pressed = |modifiers, key| ui.input_mut(|input| input.consume_key(modifiers, key));
@@ -293,6 +320,8 @@ impl View {
             self.go_to(History::redo);
         } else if pressed(Modifiers::COMMAND, Key::Z) {
             self.go_to(History::undo);
+        } else if pressed(Modifiers::COMMAND, Key::S) {
+            self.save();
         }
     }
 

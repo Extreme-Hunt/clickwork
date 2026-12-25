@@ -9,7 +9,8 @@ use clickwork::{
     platform::Blocked,
     runner::{End, State, Status},
     store::Settings,
-    ui::{Act, Choosing, LIST_WIDTH, View, WIDTH, theme},
+    ui::{Act, Choosing, LIST_WIDTH, Update, View, WIDTH, theme},
+    update::Release,
 };
 use eframe::egui::{self, vec2};
 use egui_kittest::{
@@ -174,9 +175,9 @@ fn tab_reaches_everything_and_space_uses_it() {
         assert!(!reached.contains(&id), "the focus is stuck");
         reached.push(id);
     }
-    // 2 devices, 3 buttons, 2 actions, 3 clicks, 2 fields, 2 places, 3 rules, start, hotkey, countdown,
+    // the setup, more, 2 devices, 3 buttons, 2 actions, 3 clicks, 2 fields, 2 places, 3 rules, start, hotkey, countdown,
     // add step
-    assert_eq!(reached.len(), 21);
+    assert_eq!(reached.len(), 23);
     harness.get_by_label("Start").focus();
     harness.run_steps(2);
     harness.key_press(egui::Key::Space);
@@ -431,6 +432,99 @@ fn a_hold_stays_a_hold_when_something_is_added_alongside() {
     choose(&mut harness, "Add step", "Key press, alongside");
     assert_eq!((setup(&harness).order.len(), setup(&harness).beside.len()), (0, 2));
     assert!(harness.state().view.ready().is_some());
+}
+
+#[test]
+fn a_setup_is_saved_changed_and_opened_again() {
+    let mut harness = open();
+    click(&mut harness, "Right button");
+    click(&mut harness, "Save");
+    type_into(&mut harness, "Name of the setup", "Mining");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Not saved").is_none());
+    click(&mut harness, "Double");
+    harness.get_by_label("Not saved");
+    choose(&mut harness, "Mining", "New");
+    assert_eq!(*setup(&harness), Setup::default());
+    choose(&mut harness, "New setup", "Mining, not saved");
+    assert_eq!((only(&harness).button, only(&harness).clicks), (Button::Right, 2));
+    choose(&mut harness, "Mining", "Go back to how it was saved");
+    assert_eq!(only(&harness).clicks, 1);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run_steps(3);
+    assert_eq!(only(&harness).clicks, 2, "that can be undone");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Not saved").is_none());
+}
+
+#[test]
+fn a_name_that_is_taken_is_refused() {
+    let mut harness = open();
+    choose(&mut harness, "New setup", "Save as…");
+    type_into(&mut harness, "Name of the setup", "Mining");
+    click(&mut harness, "Save");
+    choose(&mut harness, "Mining", "Save as…");
+    harness.get_by_label("There is already a setup with this name.");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    harness.get_by_label("Name of the setup");
+    type_into(&mut harness, "Name of the setup", "Fishing");
+    click(&mut harness, "Save");
+    choose(&mut harness, "Fishing", "Rename…");
+    type_into(&mut harness, "Name of the setup", "Cooking");
+    click(&mut harness, "Rename");
+    choose(&mut harness, "Cooking", "Rename…");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    let names = |harness: &Harness<Test>| {
+        let setups = &harness.state().view.settings.library.setups;
+        setups.iter().map(|named| named.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&harness), ["Mining", "Cooking"]);
+    choose(&mut harness, "Cooking", "Delete");
+    assert_eq!(names(&harness), ["Mining"]);
+    choose(&mut harness, "Mining", "Bring back “Cooking”");
+    assert_eq!(names(&harness), ["Mining", "Cooking"]);
+}
+
+#[test]
+fn undo_stays_within_one_setup() {
+    let mut harness = open();
+    click(&mut harness, "Double");
+    choose(&mut harness, "New setup", "New");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run_steps(3);
+    assert_eq!(*setup(&harness), Setup::default());
+    choose(&mut harness, "More", "Export all setups…");
+    assert_eq!(harness.state().acts, [Act::Export { all: true }]);
+    let exported = harness.state().view.exported(true);
+    assert_eq!((exported.len(), exported[0].1.order[0].clicks), (1, 2));
+}
+
+#[test]
+fn an_update_is_offered_and_can_wait() {
+    let release: Release =
+        serde_json::from_str(r#"{"version":"9.8.7","notes":"Better.","url":"","signature":""}"#)
+            .unwrap();
+    let mut harness = open();
+    harness.state_mut().view.update = Update::Found(release.clone());
+    harness.run_steps(2);
+    harness.get_by_label("Better.");
+    click(&mut harness, "Update and restart");
+    harness.state_mut().view.update = Update::Loading(release.clone(), 0.42);
+    harness.run_steps(2);
+    harness.get_by_label("Getting Clickwork 9.8.7: 42 %");
+    click(&mut harness, "Cancel");
+    harness.state_mut().view.update = Update::Ready(release.clone());
+    harness.run_steps(2);
+    click(&mut harness, "Restart now");
+    assert_eq!(harness.state().acts, [Act::GetUpdate, Act::CancelUpdate, Act::Restart]);
+    harness.state_mut().view.update = Update::Found(release);
+    harness.run_steps(2);
+    click(&mut harness, "Later");
+    assert!(harness.query_by_label("Better.").is_none());
 }
 
 /// Everything at once: long names, all rows, warnings and problems.

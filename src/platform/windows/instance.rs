@@ -1,6 +1,6 @@
 //! One Clickwork at a time, because two would share the hotkey and the settings.
 
-use std::{env, os::windows::ffi::OsStrExt, thread::sleep, time::Duration};
+use std::{env, os::windows::ffi::OsStrExt, path::Path, thread::sleep, time::Duration};
 use windows::Win32::{
     Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0},
     System::Threading::{
@@ -19,7 +19,7 @@ const RESTARTED: &str = "--restarted";
 
 /// Held for as long as this copy runs.
 pub struct Instance {
-    _mutex: HANDLE,
+    mutex: HANDLE,
     show: HANDLE,
 }
 
@@ -32,7 +32,7 @@ impl Instance {
         for _ in 0..if restarted { 100 } else { 1 } {
             if let Ok(mutex) = first(&mutex) {
                 let show = unsafe { CreateEventW(None, false, false, &event) }.ok()?;
-                return Some(Self { _mutex: mutex, show });
+                return Some(Self { mutex, show });
             }
             if restarted {
                 sleep(Duration::from_millis(100));
@@ -59,6 +59,13 @@ impl Instance {
     }
 }
 
+/// Lets the next copy start while this one is still busy with the update.
+impl Drop for Instance {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.mutex) };
+    }
+}
+
 fn first(name: &HSTRING) -> Result<HANDLE> {
     unsafe {
         let mutex = CreateMutexW(None, false, name)?;
@@ -68,6 +75,14 @@ fn first(name: &HSTRING) -> Result<HANDLE> {
         }
         Ok(mutex)
     }
+}
+
+/// Opens a file with the program that is meant for it.
+pub fn open(path: &Path) -> bool {
+    let path = HSTRING::from(path);
+    let nothing = PCWSTR::null();
+    let result = unsafe { ShellExecuteW(None, w!("open"), &path, nothing, nothing, SW_SHOWNORMAL) };
+    result.0 as usize > 32
 }
 
 /// Asks Windows to start a copy as administrator. Returns false if the user said no.
