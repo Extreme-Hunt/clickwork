@@ -1,6 +1,6 @@
 # Status
 
-Working on stage 3, setups, updates and the first release: [plan](plans/2026-12-25-stage-3.md) on branch `stage-3`.
+Stage 3, setups, updates and the first release, is built and waits for a try-out: [plan](plans/2026-12-25-stage-3.md) on branch `stage-3`.
 Stage 2, steps, is done: [plan](plans/2026-12-25-stage-2.md).
 Stage 1, the simple window, is done: [plan](plans/2026-12-25-stage-1.md).
 Design: [Clickwork](plans/2026-12-24-design.md).
@@ -37,3 +37,16 @@ Known and left for later:
 - A trigger key that is released in an administrator window is only noticed when that window made the run pause.
 - A step in order that is added to a hold: the hold then lasts 1 s, which has to be changed by hand.
 - Not tried: the panel over full-screen games, mouse triggers with swapped buttons, a screen reader.
+
+## Review of stage 3
+
+An independent review found four important problems and eight smaller ones, and no way to install an update without the
+signing key. They are fixed, except for what is listed here. Five updates with real copies of Clickwork were tried on this
+PC: a good one, a wrong signature, an old version passed off as new, a download that was cut off, and a version that
+doesn't start.
+
+Known and left for later:
+
+- If the power fails exactly between two steps of an update, there is no `clickwork.exe`, but `clickwork.before-update.exe`.
+- On a connection that stalls, cancelling a download takes up to 30 s.
+- Not tried: a really full disk, a virus scanner that holds on to the new exe, the GitHub workflows.

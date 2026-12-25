@@ -3,6 +3,7 @@
 use crate::{model::Setup, store::VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Named {
@@ -34,6 +35,7 @@ const UNTITLED: &str = "Untitled";
 /// Far more than anyone needs, but few enough to keep the window quick.
 const MOST_SETUPS: usize = 500;
 const MOST_STEPS: usize = 1000;
+const MOST_STEPS_TOGETHER: usize = 20_000;
 /// In bytes.
 pub const LARGEST_FILE: u64 = 10_000_000;
 
@@ -59,16 +61,32 @@ impl Library {
 
     /// This name, or with a number behind it if there is one already.
     fn free_name(&self, name: &str) -> String {
-        let name = clean(name);
-        let numbered = (2..).map(|number| {
-            let end = format!(" ({number})");
-            let start: String = name.chars().take(LONGEST_NAME - end.len()).collect();
-            start.trim_end().to_owned() + &end
-        });
-        std::iter::once(name.clone())
-            .chain(numbered)
-            .find(|name| !self.is_taken(name, false))
-            .expect("there is always a next number")
+        free_name(name, &self.names())
+    }
+
+    fn names(&self) -> HashSet<String> {
+        self.setups.iter().map(|named| named.name.to_lowercase()).collect()
+    }
+
+    /// Whether these can be added without making the window slow.
+    pub fn check_room(&self, new: &[Named]) -> Result<(), String> {
+        let steps = |setups: &[Named]| {
+            let of = |named: &Named| {
+                named.setup.steps().count() + named.draft.iter().flat_map(Setup::steps).count()
+            };
+            setups.iter().map(of).sum::<usize>()
+        };
+        if self.setups.len() + new.len() > MOST_SETUPS {
+            return Err(format!(
+                "Nothing was imported: Clickwork keeps {MOST_SETUPS} setups at most."
+            ));
+        }
+        if steps(&self.setups) + steps(new) > MOST_STEPS_TOGETHER {
+            return Err(format!(
+                "Nothing was imported: together, all setups can have {MOST_STEPS_TOGETHER} steps at most."
+            ));
+        }
+        Ok(())
     }
 
     /// Keeps the changes to the open setup for later.
@@ -161,8 +179,10 @@ impl Library {
     pub fn insert(&mut self, setups: Vec<Named>, current: &mut Setup) {
         self.leave(current);
         let first = self.setups.len();
+        let mut names = self.names();
         for named in setups {
-            let name = self.free_name(&named.name);
+            let name = free_name(&named.name, &names);
+            names.insert(name.to_lowercase());
             self.setups.push(Named { name, ..named });
         }
         if let Some(named) = self.setups.get(first) {
@@ -173,8 +193,10 @@ impl Library {
 
     /// Makes a library from a file fit to be used.
     pub(crate) fn repair(&mut self) {
+        let mut names = HashSet::new();
         for named in std::mem::take(&mut self.setups) {
-            let name = self.free_name(&named.name);
+            let name = free_name(&named.name, &names);
+            names.insert(name.to_lowercase());
             self.setups.push(Named { name, ..named });
         }
         for named in &mut self.setups {
@@ -183,6 +205,20 @@ impl Library {
         }
         self.open = self.open.filter(|open| *open < self.setups.len());
     }
+}
+
+/// `taken` is in lower case.
+fn free_name(name: &str, taken: &HashSet<String>) -> String {
+    let name = clean(name);
+    let numbered = (2..).map(|number| {
+        let end = format!(" ({number})");
+        let start: String = name.chars().take(LONGEST_NAME - end.len()).collect();
+        start.trim_end().to_owned() + &end
+    });
+    std::iter::once(name.clone())
+        .chain(numbered)
+        .find(|name| !taken.contains(&name.to_lowercase()))
+        .expect("there is always a next number")
 }
 
 /// A name without line breaks and spaces around it. Never empty.
@@ -364,6 +400,23 @@ mod tests {
         let mut library = library(&["B", "A"]);
         library.insert(back, &mut setup(2));
         assert_eq!((names(&library), library.open), (vec!["B", "A", "A (2)", "B (2)"], Some(2)));
+    }
+
+    #[test]
+    fn many_setups_with_one_name_are_quick_and_limited() {
+        let same = vec![("A".to_owned(), setup(5)); MOST_SETUPS];
+        let found = import(&export(&same)).unwrap();
+        let mut library = Library::default();
+        library.check_room(&found).unwrap();
+        let start = std::time::Instant::now();
+        library.insert(found.clone(), &mut Setup::default());
+        assert!(start.elapsed().as_millis() < 2000, "{:?}", start.elapsed());
+        assert_eq!(library.setups[499].name, "A (500)");
+        assert!(library.check_room(&found[..1]).unwrap_err().contains("500 setups"));
+        let large = Setup { order: vec![Step::default(); MOST_STEPS], ..Setup::default() };
+        let large = vec![Named { name: "B".into(), setup: large, draft: None }; 21];
+        assert!(Library::default().check_room(&large[..20]).is_ok());
+        assert!(Library::default().check_room(&large).unwrap_err().contains("20000 steps"));
     }
 
     #[test]

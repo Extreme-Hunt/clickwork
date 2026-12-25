@@ -1,7 +1,7 @@
 //! The row at the top: which setup is open, and what can be done with it.
 
 use super::{
-    Act, View,
+    Act, Update, View,
     theme::{focus_ring, palette},
     widgets::{ROW, button, entry, menu},
 };
@@ -135,9 +135,12 @@ impl View {
             }
             ui.separator();
             if crate::update::is_possible() {
-                if entry(ui, "Check for updates") {
-                    acts.push(Act::CheckForUpdate);
-                }
+                let can = matches!(self.update, Update::None | Update::Found(_));
+                ui.add_enabled_ui(can, |ui| {
+                    if entry(ui, "Check for updates") {
+                        acts.push(Act::CheckForUpdate);
+                    }
+                });
                 let daily = &mut self.settings.look_for_updates;
                 ui.checkbox(daily, "Check once a day");
                 ui.separator();
@@ -221,6 +224,8 @@ impl View {
     /// For what puts another setup in the window.
     fn change_setup(&mut self, acts: &mut Vec<Act>, change: impl FnOnce(&mut Self)) {
         change(self);
+        // The name was for the setup before.
+        self.naming = None;
         if self.choosing.is_some() {
             acts.push(Act::CancelChoosing);
         }
@@ -230,8 +235,14 @@ impl View {
         self.refresh_fields();
     }
 
-    /// Adds setups from a file and opens the first one.
-    pub fn insert(&mut self, setups: Vec<Named>, acts: &mut Vec<Act>) {
+    /// Adds setups from a file and opens the first one, or says why not.
+    pub fn import(&mut self, setups: Vec<Named>, acts: &mut Vec<Act>) -> Result<(), String> {
+        self.settings.library.check_room(&setups)?;
+        self.insert(setups, acts);
+        Ok(())
+    }
+
+    fn insert(&mut self, setups: Vec<Named>, acts: &mut Vec<Act>) {
         self.change_setup(acts, |view| {
             view.settings.library.insert(setups, &mut view.settings.setup);
         });

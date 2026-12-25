@@ -31,6 +31,8 @@ const SYSTEM: &str = "windows-x86_64";
 /// In bytes.
 const LARGEST_LIST: u64 = 1_000_000;
 const LARGEST_EXE: u64 = 100_000_000;
+/// In characters.
+const MOST_NOTES: usize = 4000;
 /// Given to the new version, which then says when its window is there.
 pub const UPDATED: &str = "--updated";
 pub const FAILED: &str = "--update-failed";
@@ -98,6 +100,8 @@ fn newer(list: &str, this: &Version) -> Result<Option<Release>, String> {
         return Err(format!("version {} isn't there for this system", latest.version));
     };
     let Latest { version, notes, .. } = latest;
+    // They aren't signed, and very long ones would make the window slow.
+    let notes = notes.chars().take(MOST_NOTES).collect();
     Ok(Some(Release { version, notes, url: file.url, signature: file.signature }))
 }
 
@@ -154,6 +158,15 @@ pub struct Files {
     old: PathBuf,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Started {
+    New,
+    /// The new version doesn't start, and the old exe is back in its place.
+    Old,
+    /// The same, but the old exe couldn't be put back.
+    OldElsewhere,
+}
+
 impl Files {
     pub fn new(exe: PathBuf) -> Self {
         let name = exe.file_stem().unwrap_or_default().to_string_lossy();
@@ -186,13 +199,12 @@ impl Files {
         })
     }
 
-    /// Starts the new version and waits for its window. If that doesn't come, the old exe is put back
-    /// and this returns false.
-    pub fn start(&self) -> bool {
+    /// Starts the new version and waits for its window. If that doesn't come, the old exe is put back.
+    pub fn start(&self) -> Started {
         self.start_within(LONGEST_START, &["--restarted", UPDATED])
     }
 
-    fn start_within(&self, longest: Duration, arguments: &[&str]) -> bool {
+    fn start_within(&self, longest: Duration, arguments: &[&str]) -> Started {
         let started = Command::new(&self.exe)
             .args(arguments)
             .stdin(Stdio::null())
@@ -209,7 +221,7 @@ impl Files {
                 });
             }
             if answer.recv_timeout(longest).unwrap_or(false) {
-                return true;
+                return Started::New;
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -217,16 +229,27 @@ impl Files {
         // A virus scanner may still be looking at it.
         for _ in 0..50 {
             if fs::rename(&self.old, &self.exe).is_ok() {
-                break;
+                return Started::Old;
             }
             thread::sleep(Duration::from_millis(100));
         }
-        false
+        Started::OldElsewhere
     }
 
-    /// Starts the exe without waiting for it.
-    pub fn go_back(&self) {
-        let _ = Command::new(&self.exe).args(["--restarted", FAILED]).spawn();
+    /// Starts the old version again, from where it is.
+    pub fn go_back(&self, started: Started) {
+        let exe = if started == Started::OldElsewhere { &self.old } else { &self.exe };
+        let _ = Command::new(exe).args(["--restarted", FAILED]).spawn();
+    }
+
+    /// If this copy still has the name that it got for the update.
+    pub fn stuck_name(&self) -> Option<String> {
+        let name = self.exe.file_name()?.to_string_lossy();
+        name.ends_with(".before-update.exe").then(|| name.into_owned())
+    }
+
+    pub fn discard(&self) {
+        let _ = fs::remove_file(&self.new);
     }
 
     /// The window is there: tells the old version, and removes what the update left.
@@ -255,18 +278,25 @@ pub fn has_failed() -> bool {
 }
 
 /// The settings are kept, because a new version may write them in a way that this one can't read.
-pub fn keep(settings: &Path) {
-    let _ = fs::copy(settings, settings.with_extension("before-update.json"));
+/// Returns what is needed to bring them back.
+pub fn keep(settings: &Path) -> Option<Vec<u8>> {
+    let bytes = fs::read(settings).ok()?;
+    let _ = crate::store::write(&settings.with_extension("before-update.json"), &bytes);
+    Some(bytes)
 }
 
-pub fn bring_back(settings: &Path) {
-    let _ = fs::copy(settings.with_extension("before-update.json"), settings);
+pub fn bring_back(settings: &Path, bytes: &[u8]) {
+    if fs::read(settings).is_ok_and(|now| now == bytes) {
+        return;
+    }
+    let new = settings.with_extension("new.json");
+    let _ = crate::store::write(&new, bytes).and_then(|()| fs::rename(&new, settings));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use std::{os::windows::fs::OpenOptionsExt, time::Instant};
 
     /// Made by `scripts/sign-test.sh`, with a key that was thrown away.
     const KEY: &str = include_str!("../tests/signing/test.pub");
@@ -301,6 +331,8 @@ mod tests {
             let found = newer(&list(version, SYSTEM), &this).unwrap();
             assert_eq!(found.is_some(), is_newer, "{version}");
         }
+        let long = list("0.3.0", SYSTEM).replace("New", &"é ".repeat(100_000));
+        assert_eq!(newer(&long, &this).unwrap().unwrap().notes.chars().count(), MOST_NOTES);
         assert!(newer(&list("0.3.0", "linux"), &this).unwrap_err().contains("isn't there"));
         for damaged in ["", "{}", "<html>", r#"{"version":"x","files":{}}"#] {
             assert!(newer(damaged, &this).is_err(), "{damaged}");
@@ -356,11 +388,13 @@ mod tests {
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
         let long = Duration::from_secs(20);
         // No program, one that ends, one that hangs, and one that says that it started.
-        let cases: [(&str, Option<&str>, &[&str], bool); 4] = [
-            ("broken", None, &[], false),
-            ("ends", Some("whoami.exe"), &[], false),
-            ("hangs", Some("ping.exe"), &["-n", "60", "127.0.0.1"], false),
-            ("starts", Some("cmd.exe"), &["/c", "echo started"], true),
+        use Started::{New, Old, OldElsewhere};
+        let cases: [(&str, Option<&str>, &[&str], Started); 5] = [
+            ("broken", None, &[], Old),
+            ("locked", Some("whoami.exe"), &[], OldElsewhere),
+            ("ends", Some("whoami.exe"), &[], Old),
+            ("hangs", Some("ping.exe"), &["-n", "60", "127.0.0.1"], Old),
+            ("starts", Some("cmd.exe"), &["/c", "echo started"], New),
         ];
         for (name, program, arguments, works) in cases {
             let files = files(name);
@@ -369,11 +403,16 @@ mod tests {
                 fs::copy(system.join(program), &files.new).unwrap();
             }
             files.swap().unwrap();
+            // As a virus scanner does: others may read and run it, but not replace it.
+            let lock = (name == "locked")
+                .then(|| fs::File::options().read(true).share_mode(1).open(&files.exe).unwrap());
             let start = Instant::now();
             let longest = if name == "hangs" { Duration::from_secs(1) } else { long };
             assert_eq!(files.start_within(longest, arguments), works, "{name}");
             assert!(start.elapsed() < long, "{name}");
-            assert_eq!(fs::read(&files.exe).unwrap() == b"old", !works, "{name}");
+            drop(lock);
+            assert_eq!(fs::read(&files.exe).unwrap() == b"old", works == Old, "{name}");
+            assert_eq!(files.old.exists(), works != Old, "{name}");
         }
     }
 }

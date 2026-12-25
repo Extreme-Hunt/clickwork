@@ -17,11 +17,18 @@ pub enum Update {
     Found(Release),
     /// How much of it is there, from 0 to 1.
     Loading(Release, f32),
+    /// Until the download notices.
+    Cancelling(Release),
     /// It only has to be started.
     Ready(Release),
 }
 
 impl View {
+    /// Whether nothing would be lost by closing now.
+    pub fn can_close(&self) -> bool {
+        self.choosing.is_none() && self.naming.is_none() && self.deleted.is_empty()
+    }
+
     pub(super) fn show_update(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let update = self.update.clone();
         let (title, notes) = match &update {
@@ -35,6 +42,7 @@ impl View {
                 let percent = (part * 100.0) as u32;
                 (format!("Getting Clickwork {}: {percent} %", new.version), &new.notes)
             }
+            Update::Cancelling(new) => ("Cancelling…".into(), &new.notes),
             Update::Ready(new) => (format!("Clickwork {} is ready", new.version), &new.notes),
         };
         Frame::new().fill(palette(ui).track).corner_radius(10).inner_margin(Margin::same(12)).show(
@@ -67,7 +75,7 @@ impl View {
                             acts.push(Act::Restart);
                         }
                     }
-                    Update::None | Update::Checking => {}
+                    Update::None | Update::Checking | Update::Cancelling(_) => {}
                 });
             },
         );

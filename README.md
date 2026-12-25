@@ -27,7 +27,7 @@ For Windows 10 and 11. Download `clickwork.exe` from the [newest release](https:
 - Programs can see that the input comes from software. Clickwork doesn't hide that. Many online games forbid it.
 - **Setups:** Clickwork always opens with what you had, saved or not. Changes that you didn't save wait until you open that setup again. An imported setup never starts by itself.
 - **Settings** and setups are in `%APPDATA%\Clickwork`. Put an empty file called `portable` beside the exe to keep them there instead.
-- **Updates:** once a day at most, when it starts, Clickwork asks GitHub which version is the newest. That request says nothing about you or your setups. Turn it off under *More*. An update is only used if its signature is good, and the old version comes back if the new one doesn't start. Clickwork uses no network for anything else.
+- **Updates:** once a day at most, when it starts, Clickwork asks GitHub which version is the newest. That request says nothing about you or your setups. Turn it off under *More*. An update is only used if its signature is good, and the old version comes back if the new one doesn't start. Should the power fail at just the wrong moment, the old version is beside it as `clickwork.before-update.exe`. Clickwork uses no network for anything else.
 - **Log:** `clickwork.log`, beside the settings, has errors and when runs started and stopped, but no keys, texts or places.
 
 ## Build

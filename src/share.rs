@@ -71,10 +71,16 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 fn export(path: &Path, setups: &[(String, Setup)]) -> Shared {
+    let bytes = library::export(setups);
+    if let Err(error) = library::import(&bytes) {
+        return Shared::Failed(format!(
+            "Not exported, because the file couldn't be imported: it {error}"
+        ));
+    }
     let mut new = path.as_os_str().to_owned();
     new.push(".new");
     let new = PathBuf::from(new);
-    let written = write(&new, &library::export(setups)).and_then(|()| std::fs::rename(&new, path));
+    let written = write(&new, &bytes).and_then(|()| std::fs::rename(&new, path));
     match written {
         Ok(()) => Shared::Exported(format!("Exported to “{}”.", shown(path))),
         Err(error) => {
@@ -113,6 +119,9 @@ mod tests {
         let Shared::Imported(found, Some(wrong)) = import(&files) else { panic!() };
         assert_eq!((found.len(), wrong.lines().count()), (1, 3));
         assert!(wrong.starts_with("“bad.json” isn't a Clickwork file"), "{wrong}");
+        let many = vec![setups[0].clone(); 501];
+        assert!(matches!(export(&good, &many), Shared::Failed(_)));
+        assert_eq!(import(std::slice::from_ref(&good)), Shared::Imported(found, None));
         // A folder is in the way, so the export fails and leaves nothing behind.
         assert!(matches!(export(&folder, &setups), Shared::Failed(_)));
         assert!(!folder.with_extension("new").exists());

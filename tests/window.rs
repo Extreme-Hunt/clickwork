@@ -490,6 +490,23 @@ fn a_name_that_is_taken_is_refused() {
 }
 
 #[test]
+fn a_new_name_never_goes_to_another_setup() {
+    let mut harness = open();
+    assert!(harness.state().view.can_close());
+    choose(&mut harness, "New setup", "Save as…");
+    type_into(&mut harness, "Name of the setup", "Mine");
+    click(&mut harness, "Save");
+    choose(&mut harness, "Setup: Mine", "Rename…");
+    assert!(!harness.state().view.can_close());
+    // As when a file is dropped on the window.
+    let named = harness.state().view.settings.library.setups.clone();
+    harness.state_mut().view.import(named, &mut vec![]).unwrap();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Name of the setup").is_none());
+    harness.get_by_label("Setup: Mine (2)");
+}
+
+#[test]
 fn undo_stays_within_one_setup() {
     let mut harness = open();
     click(&mut harness, "Double");
@@ -517,6 +534,9 @@ fn an_update_is_offered_and_can_wait() {
     harness.run_steps(2);
     harness.get_by_label("Getting Clickwork 9.8.7: 42 %");
     click(&mut harness, "Cancel");
+    harness.state_mut().view.update = Update::Cancelling(release.clone());
+    harness.run_steps(2);
+    harness.get_by_label("Cancelling…");
     harness.state_mut().view.update = Update::Ready(release.clone());
     harness.run_steps(2);
     click(&mut harness, "Restart now");

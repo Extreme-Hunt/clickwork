@@ -8,3 +8,5 @@
 - winit resets extra window styles whenever it changes something about the window. Set them again every frame.
 - A test setup that clicks "at the cursor" clicks on whatever the person at the PC is doing. Use a spot in the test window
   or keys such as F13.
+- `rustup show` may not install the toolchain of `rust-toolchain.toml`. `rustup toolchain install` does.
+- The newest minisign makes post-quantum keys. Check that the library that verifies them knows them.

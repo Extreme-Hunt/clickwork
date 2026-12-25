@@ -8,7 +8,7 @@ use clickwork::{
     share::{self, Shared},
     store::{self, Notice, Saver, Settings},
     ui::{Act, Choosing, PANEL_WIDTH, Update, View, theme},
-    update::{self, Files},
+    update::{self, Files, Started},
     updating::{self, News, Updater},
 };
 use eframe::egui::{
@@ -75,11 +75,14 @@ fn main() -> eframe::Result {
     }
     if let Some(files) = updated.take() {
         let settings = folder.join(store::FILE);
-        update::keep(&settings);
-        if !files.start() {
-            log::write("The new version doesn't start, so this one is put back");
-            update::bring_back(&settings);
-            files.go_back();
+        let kept = update::keep(&settings);
+        let started = files.start();
+        if started != Started::New {
+            log::write(&format!("The new version doesn't start: {started:?}"));
+            if let Some(kept) = kept {
+                update::bring_back(&settings, &kept);
+            }
+            files.go_back(started);
         }
     }
     result
@@ -166,7 +169,8 @@ impl App {
                 Some("The start and stop key doesn't work. Use the buttons, or restart Clickwork.")
             }
             Some(Notice::Backup) => Some(
-                "Your settings were damaged, so the ones from before the last change are used.",
+                "Your settings were damaged, so the ones from before the last change are used. The \
+                 damaged file is kept.",
             ),
             Some(Notice::Reset) => Some(
                 "Your settings were damaged, so everything is back to how it started. The damaged \
@@ -189,6 +193,12 @@ impl App {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         });
+        if let Some(name) = updater.files.stuck_name() {
+            view.notice = Some(format!(
+                "The new version didn't start, and this one couldn't get its old name back. Close \
+                 Clickwork, and rename “{name}” yourself."
+            ));
+        }
         let now = updating::now();
         let due = settings.look_for_updates && updating::is_due(settings.looked_at, now);
         // Not in a copy for testing, nor right after an update that didn't work.
@@ -293,6 +303,8 @@ impl App {
                     self.view.notice = Some("The log can't be opened.".into());
                 }
             }
+            Act::CheckForUpdate if !matches!(self.view.update, Update::None | Update::Found(_)) => {
+            }
             Act::CheckForUpdate => {
                 self.view.update = Update::Checking;
                 self.view.news = None;
@@ -307,7 +319,12 @@ impl App {
                     self.updater.get(release);
                 }
             }
-            Act::CancelUpdate => self.updater.cancel(),
+            Act::CancelUpdate => {
+                if let Update::Loading(release, _) = self.view.update.clone() {
+                    self.view.update = Update::Cancelling(release);
+                    self.updater.cancel();
+                }
+            }
             Act::Restart => self.restart(ctx),
         }
     }
@@ -333,18 +350,22 @@ impl App {
                     self.view.update = match result {
                         Ok(()) => Update::Ready(release),
                         Err(error) => {
-                            if !self.updater.is_cancelled() {
-                                self.view.notice = Some(error);
-                            }
+                            self.view.notice = Some(error);
                             Update::Found(release)
                         }
                     };
                     let is_ready = matches!(self.view.update, Update::Ready(_));
-                    if is_ready && idle && self.view.choosing.is_none() {
+                    if is_ready && idle && !self.asking && self.view.can_close() {
                         self.restart(ctx);
                     }
                 }
-                (News::Prepared(_), _) => self.updater.done(),
+                (News::Prepared(_), update) => {
+                    self.updater.done();
+                    self.updater.files.discard();
+                    if let Update::Cancelling(release) = update {
+                        self.view.update = Update::Found(release);
+                    }
+                }
             }
         }
     }
@@ -379,17 +400,18 @@ impl App {
             match shared {
                 Shared::Imported(setups, wrong) => {
                     self.view.notice = wrong;
-                    self.view.news = match setups.as_slice() {
-                        [] => None,
-                        [one] => Some(format!("Imported “{}”.", one.name)),
-                        more => Some(format!("Imported {} setups.", more.len())),
+                    let news = match setups.as_slice() {
+                        [] => continue,
+                        [one] => format!("Imported “{}”.", one.name),
+                        more => format!("Imported {} setups.", more.len()),
                     };
-                    if !setups.is_empty() {
-                        let mut acts = vec![];
-                        self.view.insert(setups, &mut acts);
-                        if !acts.is_empty() {
-                            self.cancel_choosing();
-                        }
+                    let mut acts = vec![];
+                    match self.view.import(setups, &mut acts) {
+                        Ok(()) => self.view.news = Some(news),
+                        Err(error) => self.view.notice = Some(error),
+                    }
+                    if !acts.is_empty() {
+                        self.cancel_choosing();
                     }
                 }
                 Shared::Exported(news) => self.view.news = Some(news),

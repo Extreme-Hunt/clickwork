@@ -55,7 +55,7 @@ impl Default for Settings {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notice {
-    /// The file was damaged, so the copy from the save before it is used.
+    /// The file was damaged, so the copy from the save before it is used. The damaged one is kept.
     Backup,
     /// Both were damaged. They are kept beside the new file.
     Reset,
@@ -144,16 +144,20 @@ fn with_steps(mut settings: Value) -> Value {
 
 /// Reads the settings. Without a file it returns the defaults.
 pub fn load(folder: &Path) -> (Settings, Option<Notice>) {
+    let kept = |name: &str, copy: &str| {
+        let _ = fs::copy(folder.join(name), folder.join(copy));
+    };
     match read(&folder.join(FILE)) {
         File::Good(settings) => return (*settings, None),
         File::Newer => return (Settings::default(), Some(Notice::Newer)),
         File::Missing if !folder.join(BACKUP).exists() => return (Settings::default(), None),
-        File::Missing | File::Damaged => {}
+        File::Missing => {}
+        File::Damaged => kept(FILE, "settings.damaged.json"),
     }
     if let File::Good(settings) = read(&folder.join(BACKUP)) {
         return (*settings, Some(Notice::Backup));
     }
-    let _ = fs::copy(folder.join(FILE), folder.join("settings.damaged.json"));
+    kept(BACKUP, "settings.old.damaged.json");
     (Settings::default(), Some(Notice::Reset))
 }
 
@@ -256,6 +260,7 @@ mod tests {
         for damage in [&b""[..], b"{\"version\":1,\"setup\":{\"inter", b"\0\0\0\0", b"[]", b"5"] {
             fs::write(folder.join("settings.json"), damage).unwrap();
             assert_eq!(load(&folder), (with_interval(1), Some(Notice::Backup)));
+            assert_eq!(fs::read(folder.join("settings.damaged.json")).unwrap(), damage);
         }
         fs::remove_file(folder.join("settings.json")).unwrap();
         assert_eq!(load(&folder), (with_interval(1), Some(Notice::Backup)));
@@ -281,6 +286,7 @@ mod tests {
         fs::write(folder.join("settings.old.json"), b"two").unwrap();
         assert_eq!(load(&folder), (Settings::default(), Some(Notice::Reset)));
         assert_eq!(fs::read(folder.join("settings.damaged.json")).unwrap(), b"one");
+        assert_eq!(fs::read(folder.join("settings.old.damaged.json")).unwrap(), b"two");
     }
 
     #[test]

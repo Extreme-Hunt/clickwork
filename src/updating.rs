@@ -76,10 +76,6 @@ impl Updater {
         self.cancel.store(true, SeqCst);
     }
 
-    pub fn is_cancelled(&self) -> bool {
-        self.cancel.load(SeqCst)
-    }
-
     /// After `Checked` and `Prepared`.
     pub fn done(&mut self) {
         self.busy = false;

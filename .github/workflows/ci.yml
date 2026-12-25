@@ -26,16 +26,18 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # rustup installs the toolchain in rust-toolchain.toml.
-      - run: rustup show
-      - uses: Swatinem/rust-cache@v2
+      - run: rustup toolchain install
+      # Not for a release: nothing from outside this build may end up in what is signed.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: scripts/release.sh
       - run: python scripts/licenses.py > dist/licenses.txt
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: clickwork
           path: dist/
@@ -46,6 +48,6 @@ jobs:
     name: Check the scripts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: shellcheck scripts/*.sh
       - run: scripts/sign-test.sh
