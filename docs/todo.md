@@ -1,6 +1,6 @@
 # Status
 
-Fixes after a review of everything: [plan](plans/2026-12-25-review-fixes.md), on branch `review-fixes`.
+Fixes after a review of everything are done and merged: [plan](plans/2026-12-25-review-fixes.md).
 Stage 3, setups, updates and the first release, is built and merged, but not published: [plan](plans/2026-12-25-stage-3.md). Publishing waits for the owner.
 Stage 2, steps, is done: [plan](plans/2026-12-25-stage-2.md).
 Stage 1, the simple window, is done: [plan](plans/2026-12-25-stage-1.md).
