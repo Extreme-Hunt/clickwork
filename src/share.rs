@@ -107,15 +107,13 @@ mod tests {
 
     #[test]
     fn files_go_out_and_come_back() {
-        let folder = std::env::temp_dir().join("clickwork-share");
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).unwrap();
+        let folder = crate::testing::folder("share");
         let (good, bad) = (folder.join("good.json"), folder.join("bad.json"));
         let setups = [("A".to_owned(), Setup::default())];
         fs::write(&good, "something older").unwrap();
         assert_eq!(export(&good, &setups), Shared::Exported("Exported to “good.json”.".into()));
         fs::write(&bad, "{").unwrap();
-        let files = [bad.clone(), good.clone(), folder.join("missing.json"), folder.clone()];
+        let files = [bad.clone(), good.clone(), folder.join("missing.json"), folder.to_path_buf()];
         let Shared::Imported(found, Some(wrong)) = import(&files) else { panic!() };
         assert_eq!((found.len(), wrong.lines().count()), (1, 3));
         assert!(wrong.starts_with("“bad.json” isn't a Clickwork file"), "{wrong}");

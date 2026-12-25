@@ -7,8 +7,9 @@
 use clickwork::{
     engine::Command::{self, *},
     model::{Action, Begin, Button, Combo, Edge, Input, Key, Kind, Setup, Step, StopRule, Trigger},
-    platform::{self, Blocked, Event, Listener, Sender, TAG},
+    platform::{self, Blocked, Desktop, Event, Listener, System, TAG},
     runner::{End, Runner, State},
+    sender::Sender,
 };
 use std::{
     env, fs,
@@ -37,6 +38,10 @@ const F6: Key = Key::new(0x40);
 const F13: Key = Key::new(0x64);
 const SIZE: i32 = 240;
 
+fn sender() -> Sender<Desktop> {
+    Sender::new(Desktop::new().unwrap())
+}
+
 fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
@@ -50,6 +55,10 @@ fn window_process() {
     let (x, y) = place.split_once(',').unwrap();
     platform::init();
     unsafe {
+        if let Some(layout) = env::var("CLICKWORK_TEST_LAYOUT").ok().and_then(|l| l.parse().ok()) {
+            let layout: usize = layout;
+            ActivateKeyboardLayout(HKL(layout as _), Default::default()).unwrap();
+        }
         let window = open_window(x.parse().unwrap(), y.parse().unwrap());
         println!("\n@ready {}", GetDpiForWindow(window));
         pump(|| false);
@@ -103,6 +112,10 @@ unsafe extern "system" fn report(window: HWND, message: u32, w: WPARAM, l: LPARA
             WM_MBUTTONUP => "up middle",
             WM_RBUTTONDOWN => "down right",
             WM_RBUTTONUP => "up right",
+            WM_XBUTTONDOWN if w.0 >> 16 == 1 => "down back",
+            WM_XBUTTONUP if w.0 >> 16 == 1 => "up back",
+            WM_XBUTTONDOWN => "down forward",
+            WM_XBUTTONUP => "up forward",
             WM_KEYDOWN | WM_SYSKEYDOWN => "keydown",
             WM_KEYUP | WM_SYSKEYUP => "keyup",
             WM_DESTROY => {
@@ -153,14 +166,14 @@ impl Window {
     }
 
     /// Opens it with the keyboard focus, which a click gives it.
-    fn open_focused() -> (Self, Sender) {
+    fn open_focused() -> (Self, Sender<Desktop>) {
         let window = Self::open(300, 300);
-        let mut sender = Sender::default();
+        let mut sender = sender();
         window.focus(&mut sender);
         (window, sender)
     }
 
-    fn focus(&self, sender: &mut Sender) {
+    fn focus(&self, sender: &mut Sender<Desktop>) {
         let (x, y) = self.middle;
         assert!(sender.send(&[
             MoveTo(x, y),
@@ -261,6 +274,32 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// Another keyboard layout, for as long as a test needs it.
+struct Layout {
+    layout: HKL,
+    /// It wasn't there before, so it has to go again.
+    is_new: bool,
+}
+
+impl Layout {
+    fn french() -> Self {
+        unsafe {
+            let mut before = [HKL::default(); 64];
+            let count = GetKeyboardLayoutList(Some(&mut before)) as usize;
+            let layout = LoadKeyboardLayoutW(w!("0000040C"), KLF_NOTELLSHELL).unwrap();
+            Self { layout, is_new: !before[..count].contains(&layout) }
+        }
+    }
+}
+
+impl Drop for Layout {
+    fn drop(&mut self) {
+        if self.is_new {
+            let _ = unsafe { UnloadKeyboardLayout(self.layout) };
+        }
+    }
+}
+
 // ---- Sending ----
 
 #[test]
@@ -278,12 +317,16 @@ fn clicks_land_on_the_exact_pixel_of_every_screen() {
         let (left, top) = (screen.left + 101, screen.top + 101);
         let window = Window::open(left, top);
         println!("screen {screen:?}, {} dpi", window.dpi);
-        let mut sender = Sender::default();
+        let mut sender = sender();
         let before = cursor();
         for (x, y) in [(left, top), (left + 77, top + 133), (left + SIZE - 1, top + SIZE - 1)] {
-            for (button, name) in
-                [(Button::Left, "left"), (Button::Middle, "middle"), (Button::Right, "right")]
-            {
+            for (button, name) in [
+                (Button::Left, "left"),
+                (Button::Middle, "middle"),
+                (Button::Right, "right"),
+                (Button::Back, "back"),
+                (Button::Forward, "forward"),
+            ] {
                 let click = [MoveTo(x, y), MouseDown(button), MouseUp(button), MoveBack];
                 assert!(sender.send(&click));
                 let expected =
@@ -299,7 +342,7 @@ fn clicks_land_on_the_exact_pixel_of_every_screen() {
 #[ignore = "moves the mouse"]
 fn a_click_ends_where_it_began_even_if_the_user_moves_the_mouse() {
     let window = Window::open(300, 300);
-    let mut sender = Sender::default();
+    let mut sender = sender();
     let (x, y) = window.middle;
     sender.send(&[MoveTo(x, y), MouseDown(Button::Left)]);
     unsafe { SetCursorPos(x + 400, y) }.unwrap();
@@ -375,9 +418,9 @@ fn the_hotkey_toggles_once_and_other_apps_do_not_see_it() {
     press(&[CTRL, F6]);
     assert_eq!(events(&received), [], "Ctrl+F6 belongs to other apps");
     assert_eq!(window.next(4).len(), 4);
-    platform::run_started(vec![]);
+    Desktop::new().unwrap().run_started(vec![]);
     press(&[CTRL, F6]);
-    platform::run_ended();
+    Desktop::new().unwrap().run_ended();
     assert_eq!(events(&received), [Event::Hotkey], "during a run it always stops");
     assert_eq!(window.next(2).len(), 2);
 
@@ -641,7 +684,9 @@ fn short_presses_and_numpad_keys_are_released_after_a_kill_too() {
     assert!(sender.send(&[KeyDown(seven)]));
     sleep(ms(30));
     assert!(is_down(VK_NUMPAD7) || is_down(VK_HOME));
-    Sender::release_leftovers(&[KeyUp(seven)]);
+    let mut next = Sender::new(Desktop::new().unwrap());
+    next.adopt(&[KeyUp(seven)]);
+    assert!(next.send(&next.releases()));
     sleep(ms(30));
     assert!(!is_down(VK_NUMPAD7) && !is_down(VK_HOME));
 }
@@ -669,7 +714,10 @@ fn run_with_triggers(name: &str, setup: Setup) -> (Runner, Listener) {
         let controls = controls.clone();
         move |event| match event {
             Event::Input(input, edge) => controls.input(input, edge),
-            Event::Hotkey => controls.toggle(),
+            Event::Hotkey => {
+                controls.toggle();
+            }
+            Event::Pause => controls.toggle_pause(),
             _ => {}
         }
     })
@@ -738,18 +786,18 @@ fn a_release_that_was_missed_is_noticed_later() {
     let (_window, _sender) = Window::open_focused();
     let (_listener, received) = listen(F6);
     let watched = Input::Key(F13);
-    platform::run_started(vec![watched]);
+    Desktop::new().unwrap().run_started(vec![watched]);
     user_key(F13, true);
-    assert_eq!(platform::missed_releases(), []);
+    assert_eq!(Desktop::new().unwrap().missed_releases(), []);
     // Released where Clickwork couldn't see it, as in an administrator window.
     let flags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
     let ki = KEYBDINPUT { wScan: F13.scan, dwFlags: flags, dwExtraInfo: TAG, ..Default::default() };
     send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } });
-    assert_eq!(platform::missed_releases(), [watched]);
-    assert_eq!(platform::missed_releases(), []);
+    assert_eq!(Desktop::new().unwrap().missed_releases(), [watched]);
+    assert_eq!(Desktop::new().unwrap().missed_releases(), []);
     user_key(F13, true);
     user_key(F13, false);
-    platform::run_ended();
+    Desktop::new().unwrap().run_ended();
     let press = Event::Input(watched, Edge::Press);
     assert_eq!(events(&received), [press, press, Event::Input(watched, Edge::Release)]);
 }
@@ -925,4 +973,52 @@ fn the_running_panel_never_takes_the_focus() {
     // Only higher, because it says how the run ended.
     let place = |area: RECT| (area.left, area.top, area.right);
     assert_eq!(place(stopped), place(normal), "the window came back as it was");
+}
+
+/// The key right of Tab is Q here, and A in an app with a French keyboard.
+#[test]
+#[ignore = "types"]
+fn a_key_is_held_in_an_app_with_another_keyboard_layout() {
+    let key = Key::new(0x10);
+    let french = Layout::french();
+    // Only this test uses it, and the tests run one by one.
+    unsafe { env::set_var("CLICKWORK_TEST_LAYOUT", (french.layout.0 as usize).to_string()) };
+    let (window, _sender) = Window::open_focused();
+    unsafe { env::remove_var("CLICKWORK_TEST_LAYOUT") };
+    let hold = Step { action: Action::Hold, ..key_step(key) };
+    let (runner, _listener) = run_with_triggers("layout", only(hold));
+    assert_eq!(window.next(1), ["keydown 0x10 0 true"]);
+    window.assert_silent();
+    // A tap of the user is noticed, so its state is really known.
+    user_key(key, true);
+    user_key(key, false);
+    assert_eq!(window.next(3).last().map(String::as_str), Some("keydown 0x10 0 true"));
+    runner.controls().stop();
+    assert_eq!(window.next(1), ["keyup 0x10 0 true"]);
+}
+
+#[test]
+#[ignore = "types"]
+fn the_pause_key_pauses_and_continues() {
+    let pause = Key::new(0x45);
+    let (window, _sender) = Window::open_focused();
+    let hold = Step { action: Action::Hold, ..key_step(F13) };
+    let (runner, _listener) = run_with_triggers("pause-key", only(hold));
+    let controls = runner.controls();
+    assert_eq!(window.next(1), ["keydown 0x64 0 true"]);
+    let press = |down| {
+        let flags = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
+        let ki =
+            KEYBDINPUT { wVk: VK_PAUSE, wScan: pause.scan, dwFlags: flags, ..Default::default() };
+        send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } });
+    };
+    press(true);
+    press(false);
+    wait_until("it pauses", || controls.status().state == State::Paused);
+    assert_eq!(window.next(1), ["keyup 0x64 0 true"], "and no other app gets the Pause key");
+    press(true);
+    press(false);
+    assert_eq!(window.next(1), ["keydown 0x64 0 true"]);
+    controls.stop();
+    assert_eq!(window.next(1), ["keyup 0x64 0 true"]);
 }

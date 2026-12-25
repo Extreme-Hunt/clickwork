@@ -2,6 +2,7 @@
 
 use clickwork::{
     engine::Progress,
+    library::Named,
     model::{
         Action, Begin, Button, Combo, Edge, End as Ends, Input, Key, Kind, Setup, Source, Step,
         StopRule, Trigger,
@@ -93,8 +94,8 @@ fn type_into(harness: &mut Harness<Test>, label: &str, text: &str) {
 fn every_choice_reaches_the_setup() {
     let mut harness = open();
     click(&mut harness, "Right button");
-    click(&mut harness, "Double");
-    click(&mut harness, "After times");
+    click(&mut harness, "Clicks: Double");
+    click(&mut harness, "Stop: After times");
     type_into(&mut harness, "Every, in milliseconds", "2500");
     type_into(&mut harness, "Held for, in milliseconds", "30");
     type_into(&mut harness, "Number of times", "12");
@@ -112,8 +113,8 @@ fn every_choice_reaches_the_setup() {
     click(&mut harness, "Start");
     assert_eq!(harness.state().acts, [Act::Start]);
 
-    click(&mut harness, "Key");
-    click(&mut harness, "Hold down");
+    click(&mut harness, "Press with: Key");
+    click(&mut harness, "Action: Hold down");
     assert_eq!((only(&harness).kind, only(&harness).action), (Kind::Key, Action::Hold));
     assert!(harness.query_by_label("Every, in milliseconds").is_none());
 }
@@ -121,24 +122,26 @@ fn every_choice_reaches_the_setup() {
 #[test]
 fn a_wrong_number_is_explained_and_cannot_start() {
     let mut harness = open();
-    for wrong in ["", "0", "abc"] {
+    for wrong in ["", "0", "abc", "5000000000"] {
         type_into(&mut harness, "Every, in milliseconds", wrong);
-        harness.get_by_label("Enter a whole number of ms, 1 or more.");
+        harness.get_by_label("Enter a whole number of ms, from 1 to 4,294,967,295.");
         assert!(harness.state().view.ready().is_none(), "{wrong:?}");
         click(&mut harness, "Start");
         assert_eq!(harness.state().acts, []);
     }
     type_into(&mut harness, "Every, in milliseconds", "1");
-    assert!(harness.query_by_label("Enter a whole number of ms, 1 or more.").is_none());
+    assert!(
+        harness.query_by_label("Enter a whole number of ms, from 1 to 4,294,967,295.").is_none()
+    );
     assert!(harness.state().view.ready().is_some());
 }
 
 #[test]
 fn a_spot_is_asked_for_and_a_missing_one_refused() {
     let mut harness = open();
-    click(&mut harness, "Fixed spot");
+    click(&mut harness, "Where: Fixed spot");
     assert_eq!(harness.state().acts, [Act::Choose(Choosing::Spot)]);
-    harness.get_by_label("Pick a spot first.");
+    harness.get_by_label("Pick a spot first, or type where it is.");
     assert!(harness.state().view.ready().is_none(), "canceled, so there is no spot");
     harness.state_mut().view.choose_spot((-90_000, 10));
     harness.run_steps(2);
@@ -175,9 +178,9 @@ fn tab_reaches_everything_and_space_uses_it() {
         assert!(!reached.contains(&id), "the focus is stuck");
         reached.push(id);
     }
-    // the setup, more, 2 devices, 3 buttons, 2 actions, 3 clicks, 2 fields, 2 places, 3 rules, start, hotkey, countdown,
+    // the setup, more, 2 devices, 5 buttons, 2 actions, 3 clicks, 2 fields, 2 places, 3 rules, start, hotkey, countdown,
     // add step
-    assert_eq!(reached.len(), 23);
+    assert_eq!(reached.len(), 25);
     harness.get_by_label("Start").focus();
     harness.run_steps(2);
     harness.key_press(egui::Key::Space);
@@ -257,8 +260,8 @@ fn nothing_is_wider_than_the_window() {
 fn the_controls_of_all_rows_line_up() {
     let harness = open();
     let left = |label: &str| harness.get_by_label(label).rect().left();
-    let expected = left("Click repeatedly");
-    for label in ["Single", "At the cursor", "With F6"] {
+    let expected = left("Action: Click repeatedly");
+    for label in ["Clicks: Single", "Where: At the cursor", "Stop: With F6"] {
         assert_eq!(left(label), expected, "{label}");
     }
     for label in ["Every, in milliseconds", "Held for, in milliseconds"] {
@@ -283,7 +286,7 @@ fn steps_are_added_edited_and_removed() {
     assert_eq!(setup(&harness).order[0], Step { times: 100, ..Step::default() });
 
     click(&mut harness, "Step 1: Left click, 100 times");
-    assert!(harness.query_by_label("Click repeatedly").is_some());
+    assert!(harness.query_by_label("Action: Click repeatedly").is_some());
     click(&mut harness, "Move down");
     let kinds: Vec<_> = setup(&harness).order.iter().map(|step| step.kind).collect();
     assert_eq!(kinds, [Kind::Wait, Kind::Mouse, Kind::Key]);
@@ -310,8 +313,7 @@ fn a_group_and_a_step_at_the_same_time() {
     click(&mut harness, "Starts: Each round");
     let beside = &setup(&harness).beside[0];
     assert_eq!((beside.kind, beside.begin), (Kind::Key, Begin::Round));
-    // Not the heading of the list.
-    harness.get_by_role_and_label(egui::accesskit::Role::RadioButton, "In order").click();
+    harness.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Runs: In order").click();
     harness.run_steps(3);
     assert_eq!((setup(&harness).order.len(), setup(&harness).beside.len()), (3, 0));
 }
@@ -351,7 +353,7 @@ fn changes_are_undone_with_the_keyboard() {
     let mut harness = open();
     type_into(&mut harness, "Every, in milliseconds", "2500");
     choose(&mut harness, "Add step", "Click");
-    click(&mut harness, "Double");
+    click(&mut harness, "Clicks: Double");
     let edited = setup(&harness).clone();
     let undo = |harness: &mut Harness<Test>| {
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
@@ -391,7 +393,7 @@ fn a_step_moved_into_the_order_can_always_be_fixed() {
     let setup_ = Setup { beside: vec![step], ..Setup::default() };
     let mut harness = open_with(Settings { setup: setup_, ..Settings::default() });
     click(&mut harness, "Step 2: Left click, with the run");
-    harness.get_by_role_and_label(egui::accesskit::Role::RadioButton, "In order").click();
+    harness.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Runs: In order").click();
     harness.run_steps(3);
     harness.state_mut().view.choose_key(Choosing::EndTrigger, Combo::plain(Key::new(0x21)));
     harness.run_steps(3);
@@ -417,18 +419,18 @@ fn a_number_that_starts_with_1_can_be_typed_with_one_step_left() {
 #[test]
 fn choosing_a_key_ends_when_its_button_is_gone() {
     let mut harness = open();
-    click(&mut harness, "Key");
+    click(&mut harness, "Press with: Key");
     harness.state_mut().view.choosing = Some(Choosing::Key);
     harness.run_steps(2);
     assert_eq!(harness.state().acts, []);
-    click(&mut harness, "Mouse");
+    click(&mut harness, "Press with: Mouse");
     assert!(harness.state().acts.contains(&Act::CancelChoosing));
 }
 
 #[test]
 fn a_hold_stays_a_hold_when_something_is_added_alongside() {
     let mut harness = open();
-    click(&mut harness, "Hold down");
+    click(&mut harness, "Action: Hold down");
     choose(&mut harness, "Add step", "Key press, alongside");
     assert_eq!((setup(&harness).order.len(), setup(&harness).beside.len()), (0, 2));
     assert!(harness.state().view.ready().is_some());
@@ -442,12 +444,12 @@ fn a_setup_is_saved_changed_and_opened_again() {
     type_into(&mut harness, "Name of the setup", "Mining");
     harness.key_press(egui::Key::Enter);
     harness.run_steps(3);
-    assert!(harness.query_by_label("Not saved").is_none());
-    click(&mut harness, "Double");
-    harness.get_by_label("Not saved");
+    assert!(harness.query_by_label("Changed").is_none());
+    click(&mut harness, "Clicks: Double");
+    harness.get_by_label("Changed");
     choose(&mut harness, "Setup: Mining", "New");
     assert_eq!(*setup(&harness), Setup::default());
-    choose(&mut harness, "New setup", "Mining, not saved");
+    choose(&mut harness, "New setup", "Mining, changed");
     assert_eq!((only(&harness).button, only(&harness).clicks), (Button::Right, 2));
     choose(&mut harness, "Setup: Mining", "Go back to how it was saved");
     assert_eq!(only(&harness).clicks, 1);
@@ -456,7 +458,7 @@ fn a_setup_is_saved_changed_and_opened_again() {
     assert_eq!(only(&harness).clicks, 2, "that can be undone");
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
     harness.run_steps(3);
-    assert!(harness.query_by_label("Not saved").is_none());
+    assert!(harness.query_by_label("Changed").is_none());
 }
 
 #[test]
@@ -466,6 +468,8 @@ fn a_name_that_is_taken_is_refused() {
     type_into(&mut harness, "Name of the setup", "Mining");
     click(&mut harness, "Save");
     choose(&mut harness, "Setup: Mining", "Save as…");
+    assert!(harness.query_by_label("There is already a setup with this name.").is_none());
+    type_into(&mut harness, "Name of the setup", "mining");
     harness.get_by_label("There is already a setup with this name.");
     harness.key_press(egui::Key::Enter);
     harness.run_steps(3);
@@ -509,7 +513,7 @@ fn a_new_name_never_goes_to_another_setup() {
 #[test]
 fn undo_stays_within_one_setup() {
     let mut harness = open();
-    click(&mut harness, "Double");
+    click(&mut harness, "Clicks: Double");
     choose(&mut harness, "New setup", "New");
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run_steps(3);
@@ -545,6 +549,184 @@ fn an_update_is_offered_and_can_wait() {
     harness.run_steps(2);
     click(&mut harness, "Later");
     assert!(harness.query_by_label("Better.").is_none());
+}
+
+/// Two setups: "Mining" with a right click and "Fishing", which is open, with a middle click.
+fn open_two() -> Harness<'static, Test> {
+    let mut harness = open();
+    for (button, name) in [("Right button", "Mining"), ("Middle button", "Fishing")] {
+        click(&mut harness, button);
+        let shown = harness.query_by_label("Setup: Mining").is_some();
+        choose(&mut harness, if shown { "Setup: Mining" } else { "New setup" }, "Save as…");
+        type_into(&mut harness, "Name of the setup", name);
+        click(&mut harness, "Save");
+    }
+    harness
+}
+
+#[test]
+fn an_import_keeps_what_was_not_saved() {
+    let mut harness = open_two();
+    click(&mut harness, "Clicks: Triple");
+    let new = vec![Named { name: "New".into(), setup: Setup::default(), draft: None }];
+    harness.state_mut().view.import(new, &mut vec![]).unwrap();
+    harness.run_steps(3);
+    harness.get_by_label("Setup: New");
+    choose(&mut harness, "Setup: New", "Fishing, changed");
+    assert_eq!((only(&harness).button, only(&harness).clicks), (Button::Middle, 3));
+}
+
+#[test]
+fn an_export_has_every_setup_as_it_is_now() {
+    let mut harness = open_two();
+    click(&mut harness, "Clicks: Double");
+    choose(&mut harness, "Setup: Fishing", "Mining");
+    click(&mut harness, "Clicks: Triple");
+    let look = |all| {
+        let exported = harness.state().view.exported(all).into_iter();
+        let look =
+            |(name, setup): (String, Setup)| (name, setup.order[0].button, setup.order[0].clicks);
+        exported.map(look).collect::<Vec<_>>()
+    };
+    let mining = ("Mining".to_owned(), Button::Right, 3);
+    assert_eq!(look(false), std::slice::from_ref(&mining));
+    // The one that is open, and the changes that were left in the other one.
+    assert_eq!(look(true), [mining, ("Fishing".to_owned(), Button::Middle, 2)]);
+}
+
+#[test]
+fn going_back_to_how_it_was_saved_shows_those_numbers() {
+    let mut harness = open_two();
+    type_into(&mut harness, "Every, in milliseconds", "777");
+    choose(&mut harness, "Setup: Fishing", "Go back to how it was saved");
+    harness.run_steps(3);
+    assert_eq!(only(&harness).interval_ms, 100, "the field doesn't write 777 back");
+}
+
+#[test]
+fn another_setup_never_gets_a_key_that_was_asked_for_this_one() {
+    let mut harness = open_two();
+    click(&mut harness, "Press with: Key");
+    harness.state_mut().view.choosing = Some(Choosing::Key);
+    choose(&mut harness, "Setup: Fishing", "Mining");
+    assert!(harness.state().acts.contains(&Act::CancelChoosing));
+}
+
+#[test]
+fn undo_leaves_the_setup_alone_while_its_name_is_typed() {
+    let mut harness = open();
+    click(&mut harness, "Clicks: Double");
+    choose(&mut harness, "New setup", "Save as…");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run_steps(3);
+    assert_eq!(only(&harness).clicks, 2);
+}
+
+#[test]
+fn after_times_in_the_simple_window_is_always_one_round() {
+    let setup_ = Setup { rounds: 5, ..Setup::default() };
+    let mut harness = open_with(Settings { setup: setup_, ..Settings::default() });
+    click(&mut harness, "Stop: After times");
+    assert_eq!((setup(&harness).rounds, harness.state().view.width()), (1, WIDTH));
+}
+
+#[test]
+fn a_spot_can_be_typed() {
+    let mut harness = open();
+    click(&mut harness, "Where: Fixed spot");
+    type_into(&mut harness, "Spot, x in pixels", "12");
+    assert!(harness.state().view.ready().is_none());
+    type_into(&mut harness, "Spot, y in pixels", "34");
+    assert_eq!(only(&harness).spot, Some((12, 34)));
+    assert!(harness.state().view.ready().is_some());
+    // One that is picked replaces it, also in the fields.
+    harness.state_mut().view.choose_spot((-5, 6));
+    harness.run_steps(3);
+    assert_eq!(only(&harness).spot, Some((-5, 6)));
+    click(&mut harness, "Where: At the cursor");
+    click(&mut harness, "Where: Fixed spot");
+    assert_eq!(only(&harness).spot, Some((-5, 6)));
+}
+
+#[test]
+fn side_buttons_can_click_too() {
+    let mut harness = open();
+    click(&mut harness, "Forward button");
+    assert_eq!(only(&harness).button, Button::Forward);
+    assert!(harness.state().view.ready().is_some());
+}
+
+#[test]
+fn a_trigger_remembers_its_key_while_it_is_a_button() {
+    let begin_on = Trigger { input: Some(Input::Key(Key::new(0x21))), ..Trigger::default() };
+    let step = Step { id: 2, begin: Begin::Trigger, begin_on, ..Step::default() };
+    let setup_ = Setup { beside: vec![step], ..Setup::default() };
+    let mut harness = open_with(Settings { setup: setup_, ..Settings::default() });
+    harness.get_by_label_contains("Step 2: ").click();
+    harness.run_steps(3);
+    click(&mut harness, "Starts: A mouse button");
+    click(&mut harness, "Starts: Back");
+    click(&mut harness, "Starts: A key");
+    assert_eq!(setup(&harness).beside[0].begin_on, begin_on);
+    click(&mut harness, "Starts: A mouse button");
+    let input = setup(&harness).beside[0].begin_on.input;
+    assert_eq!(input, Some(Input::Button(Button::Back)));
+}
+
+#[test]
+fn the_result_belongs_to_the_setup_that_ran() {
+    let mut harness = open_two();
+    let progress = Progress { total: 7, round: 1, ..Progress::default() };
+    let status = Status { state: State::Idle, progress, end: Some(End::Stopped) };
+    harness.state_mut().view.status = status;
+    harness.run_steps(3);
+    click(&mut harness, "Action: Hold down");
+    harness.get_by_label("Stopped. Pressed 7 times.");
+    choose(&mut harness, "Setup: Fishing", "Mining");
+    assert!(harness.query_by_label("Stopped. Pressed 7 times.").is_none());
+}
+
+#[test]
+fn the_start_key_says_why_nothing_starts() {
+    let mut harness = open();
+    harness.state_mut().view.notice = Some("Your settings were damaged.".into());
+    type_into(&mut harness, "Every, in milliseconds", "0");
+    for _ in 0..2 {
+        harness.state_mut().view.explain_hotkey();
+    }
+    harness.run_steps(3);
+    let notice = "Your settings were damaged.\nF6 didn't start anything. First fix what is marked.";
+    assert_eq!(harness.state().view.notice.as_deref(), Some(notice), "and what was there stays");
+}
+
+#[test]
+fn the_simple_window_has_undo_without_the_keyboard() {
+    let mut harness = open();
+    click(&mut harness, "Clicks: Double");
+    choose(&mut harness, "More", "Undo (Ctrl+Z)");
+    assert_eq!(only(&harness).clicks, 1);
+    choose(&mut harness, "More", "Redo (Ctrl+Y)");
+    assert_eq!(only(&harness).clicks, 2);
+}
+
+/// A screen reader only has the names to tell controls apart.
+#[test]
+fn no_two_controls_have_the_same_name() {
+    let step = Step { id: 2, begin: Begin::Trigger, until_trigger: true, ..Step::default() };
+    let order = vec![Step { end: Ends::Time, ..Step::default() }];
+    let setup_ = Setup { order, beside: vec![step], stop: StopRule::Time, ..Setup::default() };
+    let mut harness = open_with(Settings { setup: setup_, ..Settings::default() });
+    for row in ["Step 1: Left click, 1 s", "Step 2: Left click, Needs fixing"] {
+        click(&mut harness, row);
+        let mut names: Vec<_> = harness
+            .get_all_by_role(egui::accesskit::Role::RadioButton)
+            .filter_map(|node| node.accesskit_node().label())
+            .collect();
+        let count = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count, "{names:?}");
+    }
 }
 
 /// Everything at once: long names, all rows, warnings and problems.

@@ -3,13 +3,17 @@
 use std::{env, os::windows::ffi::OsStrExt, path::Path, thread::sleep, time::Duration};
 use windows::Win32::{
     Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0},
+    System::Diagnostics::Debug::MessageBeep,
     System::Threading::{
         CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent,
         WaitForSingleObject,
     },
     UI::{
         Shell::ShellExecuteW,
-        WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, SW_SHOWNORMAL},
+        WindowsAndMessaging::{
+            ASFW_ANY, AllowSetForegroundWindow, MB_ICONERROR, MB_ICONWARNING, MB_SETFOREGROUND,
+            MessageBoxW, SW_SHOWNORMAL,
+        },
     },
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -85,12 +89,24 @@ pub fn open(path: &Path) -> bool {
     result.0 as usize > 32
 }
 
-/// Asks Windows to start a copy as administrator. Returns false if the user said no.
-/// This copy has to close afterwards.
-pub fn restart_as_admin() -> bool {
+/// The sound of Windows for something that didn't work.
+pub fn beep() {
+    // Someone without sound sees it in the window.
+    let _ = unsafe { MessageBeep(MB_ICONWARNING) };
+}
+
+/// Shows an error without a window of our own, and waits until it is closed.
+pub fn alert(text: &str) {
+    let style = MB_ICONERROR | MB_SETFOREGROUND;
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Clickwork"), style) };
+}
+
+/// Asks Windows to start a copy as administrator, with these arguments. Returns false if the user
+/// said no. This copy has to close afterwards.
+pub fn restart_as_admin(arguments: &str) -> bool {
     let Ok(exe) = env::current_exe() else { return false };
     let exe: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
-    let arguments = HSTRING::from(RESTARTED);
+    let arguments = HSTRING::from(format!("{RESTARTED} {arguments}"));
     let result = unsafe {
         ShellExecuteW(
             None,

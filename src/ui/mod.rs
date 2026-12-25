@@ -2,6 +2,7 @@
 //! edits. What has to be done outside the window is returned as `Act`s.
 
 mod editor;
+mod fonts;
 mod list;
 mod running;
 mod settings;
@@ -15,11 +16,12 @@ use crate::{
     library::Named,
     model::{Combo, Input, Kind, Problem, Setup, Source, Step, Trigger, fits_hotkey},
     platform::{key_name, on_screen},
-    runner::{State, Status},
+    runner::{End, State, Status},
     store::Settings,
     words::parse_number,
 };
 use eframe::egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, ScrollArea, Ui, vec2};
+use std::collections::HashMap;
 pub use update::Update;
 
 /// How wide the window is with one step, and with a list of steps.
@@ -53,7 +55,7 @@ pub enum Act {
 }
 
 /// What the user is choosing outside the window. All but the hotkey are for the selected step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Choosing {
     Key,
     Hotkey,
@@ -70,6 +72,8 @@ struct Fields {
     times: String,
     time: String,
     repeats: String,
+    x: String,
+    y: String,
     rounds: String,
     total_time: String,
     countdown: String,
@@ -84,6 +88,8 @@ impl Fields {
             times: text(step.times),
             time: text(step.time_ms),
             repeats: text(step.repeats),
+            x: step.spot.map_or(String::new(), |spot| spot.0.to_string()),
+            y: step.spot.map_or(String::new(), |spot| spot.1.to_string()),
             rounds: text(settings.setup.rounds),
             total_time: text(settings.setup.time_ms),
             countdown: settings.countdown.to_string(),
@@ -125,6 +131,13 @@ pub struct View {
     /// They can be brought back until Clickwork closes.
     deleted: Vec<Named>,
     problems: Vec<(Option<u32>, Problem)>,
+    /// How the last run went, until another setup is opened.
+    result: Option<String>,
+    /// The end and the number of presses that `result` is about.
+    ended: (Option<End>, u64),
+    /// The key of a trigger that is a mouse button now, or the other way around.
+    spare: HashMap<(u32, Choosing), Input>,
+    fonts: fonts::Extra,
 }
 
 impl View {
@@ -149,6 +162,10 @@ impl View {
             panel_height: 0.0,
             hotkey_refused: false,
             problems: vec![],
+            result: None,
+            ended: (None, 0),
+            spare: HashMap::new(),
+            fonts: fonts::Extra::default(),
         }
     }
 
@@ -188,10 +205,27 @@ impl View {
         if let Some(step) = self.settings.setup.step_mut(self.selected) {
             step.spot = Some(spot);
         }
+        self.refresh_fields();
+    }
+
+    /// Adds something that went wrong to what is there already.
+    pub fn warn(&mut self, text: String) {
+        match &mut self.notice {
+            Some(notice) if !notice.contains(&text) => *notice = format!("{notice}\n{text}"),
+            Some(_) => {}
+            None => self.notice = Some(text),
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> Vec<Act> {
         let mut acts = vec![];
+        self.cover_names(ui);
+        // The words are about the setup that ran, not about how it is changed afterwards.
+        let ended = (self.status.end, self.status.progress.total);
+        if self.ended != ended {
+            self.ended = ended;
+            self.result = self.status.end.map(|end| self.result(end));
+        }
         let area = ui.max_rect();
         if self.status.state != State::Idle && !self.trying {
             ui.painter().rect_filled(area, 0, theme::RUNNING);
@@ -242,6 +276,17 @@ impl View {
             acts.push(Act::CancelChoosing);
         }
         acts
+    }
+
+    /// Finds fonts for what people named, and for the keys of their keyboard.
+    fn cover_names(&mut self, ui: &Ui) {
+        let names = self.settings.library.setups.iter().map(|named| named.name.as_str());
+        let naming = self.naming.as_ref().map(|naming| naming.text.as_str());
+        let messages = [self.notice.as_deref(), self.news.as_deref(), naming];
+        self.fonts.cover(ui.ctx(), names.chain(messages.into_iter().flatten()));
+        let keys: Vec<_> =
+            self.settings.setup.steps().map(|(step, _)| combo_name(&step.combo)).collect();
+        self.fonts.cover(ui.ctx(), keys.iter().map(String::as_str));
     }
 
     /// One step: everything about it below each other.

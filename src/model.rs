@@ -336,15 +336,15 @@ impl Problem {
     pub fn text(self) -> &'static str {
         match self {
             Problem::Interval | Problem::PressLength | Problem::Time | Problem::TotalTime => {
-                "Enter a whole number of ms, 1 or more."
+                "Enter a whole number of ms, from 1 to 4,294,967,295."
             }
             Problem::Times | Problem::Repeats | Problem::Rounds => {
-                "Enter a whole number, 1 or more."
+                "Enter a whole number, from 1 to 4,294,967,295."
             }
             Problem::Clicks => "Choose single, double or triple.",
             Problem::HoldTimes => "Holding happens once. Stop it with the hotkey or after a time.",
             Problem::HotkeyInUse => "This key starts and stops Clickwork. Choose another key.",
-            Problem::NoSpot => "Pick a spot first.",
+            Problem::NoSpot => "Pick a spot first, or type where it is.",
             Problem::BeginTrigger | Problem::EndTrigger => "Choose the key or button first.",
             Problem::BeginTriggerIsHotkey | Problem::EndTriggerIsHotkey => {
                 "This key starts and stops Clickwork. Choose another one."

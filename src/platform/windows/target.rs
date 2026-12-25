@@ -6,9 +6,15 @@ use crate::{
     platform::Blocked,
 };
 use windows::Win32::{
-    Foundation::{CloseHandle, HANDLE, HWND, POINT},
-    Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint},
-    Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+    Foundation::{CloseHandle, HANDLE, HWND, POINT, RECT},
+    Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+        MonitorFromPoint, MonitorFromRect,
+    },
+    Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel,
+    },
     System::StationsAndDesktops::{
         CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
     },
@@ -21,7 +27,7 @@ use windows::Win32::{
 /// Remembers the last programs it looked at, because looking them up for every click is slow.
 pub struct Target {
     own: u32,
-    own_admin: bool,
+    own_rights: u32,
     /// For the window in front, and for the one that is clicked.
     last: [Option<(u32, bool)>; 2],
 }
@@ -29,7 +35,7 @@ pub struct Target {
 impl Default for Target {
     fn default() -> Self {
         let own = unsafe { GetCurrentProcessId() };
-        Self { own, own_admin: is_admin(own), last: [None; 2] }
+        Self { own, own_rights: rights(own).unwrap_or(NORMAL), last: [None; 2] }
     }
 }
 
@@ -69,7 +75,8 @@ impl Target {
         let admin = match self.last[place] {
             Some((last, admin)) if last == process => admin,
             _ => {
-                let admin = !self.own_admin && is_admin(process);
+                // A program that doesn't say so is one with more rights than ours.
+                let admin = rights(process).is_none_or(|rights| rights > self.own_rights);
                 self.last[place] = Some((process, admin));
                 admin
             }
@@ -101,30 +108,53 @@ pub fn process_of(window: HWND) -> Option<u32> {
     (process != 0).then_some(process)
 }
 
-/// A program that refuses to say so is one with more rights than ours.
-fn is_admin(process: u32) -> bool {
+/// The rights of a program that wasn't started as administrator, and of one that was.
+const NORMAL: u32 = 0x2000;
+const ADMIN: u32 = 0x3000;
+
+/// How much a program may do. Windows keeps input away from programs that may do more than the
+/// sender. Those are mostly administrator programs, but also some screen readers and keyboards.
+fn rights(process: u32) -> Option<u32> {
     unsafe {
-        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) else {
-            return true;
-        };
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
         let mut token = HANDLE::default();
         let opened = OpenProcessToken(handle, TOKEN_QUERY, &mut token);
         let _ = CloseHandle(handle);
-        if opened.is_err() {
-            return true;
-        }
-        let mut elevation = TOKEN_ELEVATION::default();
+        opened.ok()?;
+        // Room for the label and the identifier that it points to, which is 12 bytes. In whole
+        // words, because the label has to be aligned.
+        let mut label = [0_u64; 8];
         let mut length = 0;
         let result = GetTokenInformation(
             token,
-            TokenElevation,
-            Some((&raw mut elevation).cast()),
-            size_of::<TOKEN_ELEVATION>() as u32,
+            TokenIntegrityLevel,
+            Some(label.as_mut_ptr().cast()),
+            size_of_val(&label) as u32,
             &mut length,
         );
         let _ = CloseHandle(token);
-        result.is_err() || elevation.TokenIsElevated != 0
+        result.ok()?;
+        let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = u32::from(*GetSidSubAuthorityCount(sid)).checked_sub(1)?;
+        Some(*GetSidSubAuthority(sid, last))
     }
+}
+
+/// Whether Clickwork itself runs as administrator.
+pub fn is_admin() -> bool {
+    rights(std::process::id()).is_some_and(|rights| rights >= ADMIN)
+}
+
+/// The part of the screen that the taskbar leaves free, of the screen with most of this area. Both are
+/// left, top, right and bottom, in pixels.
+pub fn free_area((left, top, right, bottom): (i32, i32, i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    let area = RECT { left, top, right, bottom };
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(MonitorFromRect(&area, MONITOR_DEFAULTTONEAREST), &mut info) }
+        .ok()
+        .ok()?;
+    let free = info.rcWork;
+    Some((free.left, free.top, free.right, free.bottom))
 }
 
 /// `front` and `under` are the program in front and the one that the press would reach.
@@ -150,6 +180,13 @@ enum Program {
 #[cfg(test)]
 mod tests {
     use super::{Program::*, *};
+
+    #[test]
+    fn rights_are_compared() {
+        assert!(rights(std::process::id()).is_some_and(|rights| rights >= NORMAL));
+        // Windows' own first process says nothing to anyone.
+        assert_eq!(rights(4), None);
+    }
 
     #[test]
     fn nothing_is_sent_while_the_hotkey_cannot_be_heard() {

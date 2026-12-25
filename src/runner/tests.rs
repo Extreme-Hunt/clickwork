@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     model::{Action, Begin, Button, Combo, Key, Kind, Source, StopRule, Trigger},
     platform::{Raw, fake::Fake},
+    testing::{Folder, folder},
 };
 use Raw::{Press, Release};
 
@@ -26,23 +27,16 @@ fn times(times: u32, step: Step) -> Setup {
     Setup { stop: StopRule::Rounds, ..endless(Step { times, ..step }) }
 }
 
-fn note(name: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("clickwork-runner-{}", std::process::id()));
-    fs::create_dir_all(&folder).unwrap();
-    let note = folder.join(name);
-    let _ = fs::remove_file(&note);
-    note
-}
-
-fn worker(name: &str, fake: Fake) -> (Worker<Fake>, Controls) {
+fn worker(name: &str, fake: Fake) -> (Worker<Fake>, Controls, Folder) {
     let shared = Arc::new(Shared::new(Box::new(|| {}), Box::new(|| {})));
-    (Worker::new(fake, shared.clone(), note(name)), Controls(shared))
+    let folder = folder(name);
+    (Worker::new(fake, shared.clone(), folder.join("held.json")), Controls(shared), folder)
 }
 
 /// Does a whole run, during which `script` lets things happen. It has to stop the run, unless that
 /// ends by itself.
 fn run(name: &str, setup: Setup, script: impl FnOnce(&Fake, &Controls)) -> (Worker<Fake>, Status) {
-    let (mut worker, controls) = worker(name, Fake::default());
+    let (mut worker, controls, _folder) = worker(name, Fake::default());
     script(&worker.sender.system, &controls);
     go(&mut worker, &controls, setup);
     assert!(!worker.sender.holds_anything(), "everything is released");
@@ -156,7 +150,7 @@ fn the_users_own_key_is_waited_for_and_never_released() {
 
 #[test]
 fn a_release_that_is_ignored_is_sent_later() {
-    let (mut worker, controls) = worker("ignored", Fake::default());
+    let (mut worker, controls, _folder) = worker("ignored", Fake::default());
     let fake = &worker.sender.system;
     fake.at(300, |fake| fake.set_ignores(true));
     stop_at(fake, &controls, 500);
@@ -170,7 +164,7 @@ fn a_release_that_is_ignored_is_sent_later() {
 
 #[test]
 fn a_release_that_works_does_not_hide_one_that_did_not() {
-    let (mut worker, _) = worker("two", Fake::default());
+    let (mut worker, _, _folder) = worker("two", Fake::default());
     let commands = |input| [Command::press(input), Command::release(input)];
     let ([e_down, e_up], [f_down, f_up]) = (commands(E), commands(F));
     assert!(worker.sender.send(&[e_down, f_down]));
@@ -183,7 +177,8 @@ fn a_release_that_works_does_not_hide_one_that_did_not() {
 
 #[test]
 fn what_a_crash_left_down_is_released_once_that_is_possible() {
-    let path = note("crash");
+    let folder = folder("crash");
+    let path = folder.join("held.json");
     let up = Command::release(E);
     fs::write(&path, serde_json::to_vec(&[up]).unwrap()).unwrap();
     let fake = Fake::default();
@@ -251,7 +246,7 @@ fn a_trigger_that_was_let_go_unseen_still_ends_its_step() {
 
 #[test]
 fn a_countdown_waits_and_can_be_cancelled() {
-    let (mut worker, controls) = worker("countdown", Fake::default());
+    let (mut worker, controls, _folder) = worker("countdown", Fake::default());
     stop_at(&worker.sender.system, &controls, 2900);
     controls.start(times(1, key(E)), Duration::from_secs(3));
     lock(&controls.0.order).quit = true;
@@ -262,7 +257,7 @@ fn a_countdown_waits_and_can_be_cancelled() {
 
 #[test]
 fn the_hotkey_starts_what_is_armed_and_says_if_there_is_nothing() {
-    let (_, controls) = worker("armed", Fake::default());
+    let (_worker, controls, _folder) = worker("armed", Fake::default());
     assert!(!controls.toggle());
     controls.arm(Some(endless(key(E))));
     assert!(controls.toggle());
@@ -281,6 +276,7 @@ fn a_click_that_is_cut_off_is_finished() {
     });
     let system = &worker.sender.system;
     assert_eq!(system.cursor(), Some((1, 2)));
-    let expected = [(0, Press(LEFT)), (50, Release(LEFT)), (100, Press(LEFT)), (130, Release(LEFT))];
+    let expected =
+        [(0, Press(LEFT)), (50, Release(LEFT)), (100, Press(LEFT)), (130, Release(LEFT))];
     assert_eq!(system.take_presses(), expected);
 }

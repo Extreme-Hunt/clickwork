@@ -105,7 +105,9 @@ impl<S: System> Sender<S> {
         self.down = down;
         self.visit = visit;
         let changed = |input: &Input| {
-            events.iter().any(|event| matches!(event, Raw::Press(i) | Raw::Release(i) if i == input))
+            events
+                .iter()
+                .any(|event| matches!(event, Raw::Press(i) | Raw::Release(i) if i == input))
         };
         self.seen.retain(|input| !changed(input));
         true

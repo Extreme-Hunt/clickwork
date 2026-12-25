@@ -64,7 +64,7 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, strong())
 }
 
-pub fn set_up(ctx: &Context) {
+pub fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     let files: [(_, &str, &'static [u8]); 2] = [
@@ -80,7 +80,11 @@ pub fn set_up(ctx: &Context) {
         let names = [name.to_owned()].into_iter().chain(fallback.iter().cloned()).collect();
         fonts.families.insert(family, names);
     }
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+pub fn set_up(ctx: &Context) {
+    ctx.set_fonts(fonts());
     for (theme, palette, visuals) in
         [(Theme::Light, LIGHT, Visuals::light()), (Theme::Dark, DARK, Visuals::dark())]
     {

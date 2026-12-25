@@ -6,11 +6,11 @@ mod send;
 mod target;
 
 pub use clock::Alarm;
-pub use instance::{Instance, open, restart_as_admin};
+pub use instance::{Instance, alert, beep, open, restart_as_admin};
 pub use listen::{Event, Listener};
 pub use panel::Panel;
 pub use send::TAG;
-pub use target::on_screen;
+pub use target::{free_area, is_admin, on_screen};
 
 use super::{Blocked, Raw, System};
 use crate::model::{Input, Key, Step};

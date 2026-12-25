@@ -33,13 +33,8 @@ pub fn problem(ui: &mut Ui, text: &str) {
     });
 }
 
-/// Options beside each other, one of which is chosen.
-pub fn choices<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) {
-    named_choices(ui, "", current, options);
-}
-
-/// `group` is what a screen reader says before each option.
-pub fn named_choices<T: PartialEq + Copy>(
+/// Options beside each other, one of which is chosen. `group` is what a screen reader says before each.
+pub fn choices<T: PartialEq + Copy>(
     ui: &mut Ui,
     group: &str,
     current: &mut T,
@@ -64,8 +59,7 @@ pub fn named_choices<T: PartialEq + Copy>(
         left += width;
         let selected = *current == *value;
         response.widget_info(|| {
-            let full = if group.is_empty() { (*name).into() } else { format!("{group}: {name}") };
-            WidgetInfo::selected(Role::RadioButton, true, selected, full)
+            WidgetInfo::selected(Role::RadioButton, true, selected, format!("{group}: {name}"))
         });
         if response.clicked() {
             *current = *value;
