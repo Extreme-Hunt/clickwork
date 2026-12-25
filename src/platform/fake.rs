@@ -145,6 +145,7 @@ impl System for Fake {
         if self.refuses.get() {
             return false;
         }
+        assert!(self.sent.borrow().len() < 100_000, "presses again and again");
         for event in events {
             self.sent.borrow_mut().push((self.now.get(), *event));
             let mut down = self.down.borrow_mut();
