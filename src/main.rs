@@ -62,6 +62,7 @@ fn main() -> eframe::Result {
             move |creation| {
                 let ctx = creation.egui_ctx.clone();
                 theme::set_up(&ctx);
+                platform::hear_own_window();
                 instance.on_show({
                     let ctx = ctx.clone();
                     move || {
@@ -549,6 +550,12 @@ impl App {
                 let corner = |x: i32, y: i32| egui::pos2(x as f32, y as f32) / scale;
                 Rect::from_min_max(corner(left, top), corner(right, bottom))
             });
+        // All of it can be seen when Clickwork opens, wherever it was.
+        let (old, inner) = if self.normal.is_none() {
+            (Rect::from_min_size(old.min, old.size() - inner), Vec2::ZERO)
+        } else {
+            (old, inner)
+        };
         let wanted = vec2(self.view.width(), self.view.height);
         let (size, place) = place::fit(old, inner, wanted, free);
         if size != self.size {

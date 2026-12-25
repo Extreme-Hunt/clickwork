@@ -26,7 +26,7 @@ use windows::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         HiDpi::{GetDpiForSystem, GetDpiForWindow},
-        Input::KeyboardAndMouse::*,
+        Input::{KeyboardAndMouse::*, RAWINPUTDEVICE, RegisterRawInputDevices},
         WindowsAndMessaging::*,
     },
 };
@@ -1035,4 +1035,37 @@ fn the_pause_key_pauses_and_continues() {
     assert_eq!(window.next(1), ["keydown 0x64 0 true"]);
     controls.stop();
     assert_eq!(window.next(1), ["keyup 0x64 0 true"]);
+}
+
+/// The window library wants raw input, and then Windows skips the hooks of the program in front.
+#[test]
+#[ignore = "types and clicks"]
+fn keys_are_heard_while_our_own_window_is_in_front() {
+    platform::init();
+    let window = unsafe { open_window(300, 300) };
+    let keyboard = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, ..Default::default() };
+    unsafe { RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32) }.unwrap();
+    platform::hear_own_window();
+    let (listener, events) = listen(F6);
+    let middle = 300 + SIZE / 2;
+    let click = [MoveTo(middle, middle), MouseDown(Button::Left), MouseUp(Button::Left), MoveBack];
+    assert!(sender().send(&click));
+    let handle_messages = || unsafe {
+        let mut message = MSG::default();
+        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            DispatchMessageW(&message);
+        }
+    };
+    wait_until("it is in front", || {
+        handle_messages();
+        unsafe { GetForegroundWindow() == window }
+    });
+    listener.capture_key();
+    sleep(ms(50));
+    user_key(F13, true);
+    user_key(F13, false);
+    handle_messages();
+    let chosen = events.recv_timeout(ms(1000));
+    let _ = unsafe { DestroyWindow(window) };
+    assert_eq!(chosen, Ok(Event::Captured(Combo::plain(F13))));
 }

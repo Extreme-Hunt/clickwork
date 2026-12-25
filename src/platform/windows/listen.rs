@@ -27,6 +27,7 @@ use windows::Win32::{
     },
     UI::{
         Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
+        Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices},
         WindowsAndMessaging::*,
     },
 };
@@ -328,6 +329,25 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
 
 /// The second way to receive the hotkey, in case Windows drops the hook. Neither works while an
 /// administrator window is in front (tried 2026-12-25), so a run pauses there.
+/// The window library asks Windows for raw input, which it doesn't need. With that, Windows skips our
+/// own hooks while our window is in front. Call this when the window is made.
+pub fn hear_own_window() {
+    const GENERIC: u16 = 1;
+    const MOUSE: u16 = 2;
+    const KEYBOARD: u16 = 6;
+    let remove = |usage| RAWINPUTDEVICE {
+        usUsagePage: GENERIC,
+        usUsage: usage,
+        dwFlags: RIDEV_REMOVE,
+        hwndTarget: HWND::default(),
+    };
+    let devices = [remove(MOUSE), remove(KEYBOARD)];
+    let size = size_of::<RAWINPUTDEVICE>() as u32;
+    if let Err(error) = unsafe { RegisterRawInputDevices(&devices, size) } {
+        log::write(&format!("Keys in our own window may be missed: {error}"));
+    }
+}
+
 fn register(key: Key) {
     unsafe {
         let _ = UnregisterHotKey(None, 1);

@@ -7,7 +7,7 @@ mod target;
 
 pub use clock::Alarm;
 pub use instance::{Instance, alert, beep, open, restart_as_admin};
-pub use listen::{Event, Listener};
+pub use listen::{Event, Listener, hear_own_window};
 pub use panel::Panel;
 pub use send::TAG;
 pub use target::{free_area, is_admin, on_screen};

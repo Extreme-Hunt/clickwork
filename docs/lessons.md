@@ -15,3 +15,7 @@
 - Code that catches panics also catches the assertions of a test inside it. Check afterwards that nothing crashed.
 - After writing a test, take the fix out and see it fail. Two new tests here passed without the fix.
 - A longer message can make the window wider than it is. The width tests have to show every message.
+- Windows skips a program's own keyboard and mouse hooks while its window is in front and it has asked for raw input, which
+  winit does. Test keys with our own window in front as well.
+- A check for "it grows" says nothing about a window that opens at the right size in the wrong place.
+- Tests with real input fail when someone types. Wait until the PC has been quiet for a while (`GetLastInputInfo`).

@@ -6,8 +6,8 @@ use eframe::egui::{Pos2, Rect, Vec2, vec2};
 /// are how it is now, `wanted` is the inside that would show everything, and `free` is the part of
 /// the screen without the taskbar.
 ///
-/// It is only moved for a side that grows, so that it can stay partly off the screen if that is
-/// where someone put it.
+/// `inner` is empty for a window that opens. After that it is only moved for a side that grows, so
+/// that it can stay partly off the screen if that is where someone put it.
 pub fn fit(outer: Rect, inner: Vec2, wanted: Vec2, free: Rect) -> (Vec2, Pos2) {
     // The title bar and the edges.
     let frame = (outer.size() - inner).max(Vec2::ZERO);
@@ -51,6 +51,12 @@ mod tests {
     fn a_very_long_list_gets_the_whole_height_and_scrolls() {
         let (size, place) = grow(pos2(50.0, 200.0), vec2(864.0, 700.0), vec2(864.0, 3000.0));
         assert_eq!((size, place), (vec2(864.0, 993.0), pos2(50.0, 0.0)));
+    }
+
+    #[test]
+    fn a_window_that_opens_is_moved_to_where_it_fits() {
+        let size = vec2(440.0, 760.0);
+        assert_eq!(grow(pos2(1700.0, 900.0), Vec2::ZERO, size), (size, pos2(1464.0, 233.0)));
     }
 
     #[test]
