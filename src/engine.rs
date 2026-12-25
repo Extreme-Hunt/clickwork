@@ -283,7 +283,18 @@ pub struct Engine {
     begun: bool,
     paused: Duration,
     paused_since: Option<Duration>,
+    /// The last press that `next` returned, until it is called again.
+    pressed: Option<Pressed>,
     done: bool,
+}
+
+/// What a press changed, for when it turns out not to have been sent.
+struct Pressed {
+    who: usize,
+    /// It was counted when it went down first, not when it went down again after a pause.
+    counted: bool,
+    /// How many triggers were told about it.
+    told: usize,
 }
 
 impl Engine {
@@ -301,6 +312,7 @@ impl Engine {
             begun: false,
             paused: Duration::ZERO,
             paused_since: None,
+            pressed: None,
             done: false,
         }
     }
@@ -314,6 +326,7 @@ impl Engine {
     /// What to do at `now`. Call it again right after a `Send`, at the time of a `WaitUntil`, and
     /// after `input`. `allow` is asked right before each press.
     pub fn next(&mut self, now: Duration, allow: &mut dyn FnMut(&Step) -> bool) -> Next {
+        self.pressed = None;
         loop {
             if self.done {
                 return Next::Done;
@@ -348,15 +361,17 @@ impl Engine {
                     }
                     Act::Play(who) => {
                         let Some(player) = self.player(who) else { continue };
-                        if !player.down && !allow(&player.step) {
+                        let presses = !player.down;
+                        if presses && !allow(&player.step) {
                             return Next::Refused;
                         }
                         let before = player.count;
                         let commands = player.act(now);
+                        // Also for the second click of a double click, which starts again.
+                        let counted = player.count > before || player.edges > 0;
                         self.total += player.count - before;
-                        if who == 0 {
-                            self.tell(&commands);
-                        }
+                        let told = if who == 0 { self.tell(&commands, false) } else { 0 };
+                        self.pressed = presses.then_some(Pressed { who, counted, told });
                         self.hands.pass(who, commands)
                     }
                 },
@@ -376,6 +391,24 @@ impl Engine {
     pub fn stop(&mut self) -> Vec<Command> {
         self.done = true;
         self.release(Duration::ZERO)
+    }
+
+    /// The press that `next` just returned was not sent. It is taken back, and everything pauses.
+    pub fn refuse(&mut self, now: Duration) {
+        if let Some(Pressed { who, counted, told }) = self.pressed.take() {
+            self.happened.truncate(self.happened.len().saturating_sub(told));
+            let at = now.saturating_sub(self.paused);
+            if let Some(player) = self.player(who) {
+                let releases = player.abort(at);
+                player.slot = at;
+                if counted {
+                    player.count -= 1;
+                    self.total -= 1;
+                }
+                self.hands.pass(who, releases);
+            }
+        }
+        self.pause(now);
     }
 
     /// Releases everything and stops the clock.
@@ -436,17 +469,23 @@ impl Engine {
         for who in 0..=self.beside.len() {
             if let Some(player) = self.player(who) {
                 let releases = player.abort(now);
+                if who == 0 {
+                    // Steps that go on until this release have to end, but none starts.
+                    self.tell(&releases, true);
+                }
                 commands.extend(self.hands.pass(who, releases));
             }
         }
         commands
     }
 
-    /// Triggers can wait for what the steps in order press.
-    fn tell(&mut self, commands: &[Command]) {
+    /// Triggers can wait for what the steps in order press. Returns how many things were told.
+    fn tell(&mut self, commands: &[Command], paused: bool) -> usize {
+        let before = self.happened.len();
         for (input, edge) in commands.iter().filter_map(|command| command.change()) {
-            self.happened.push_back((Happening::Sequence(input, edge), false));
+            self.happened.push_back((Happening::Sequence(input, edge), paused));
         }
+        self.happened.len() - before
     }
 
     /// Starts and ends the steps that wait for this. Nothing starts because of something that
@@ -509,7 +548,7 @@ impl Engine {
         let mut commands = vec![];
         if let Some(player) = &mut current.player {
             let releases = player.abort(now);
-            self.tell(&releases);
+            self.tell(&releases, false);
             commands = self.hands.pass(0, releases);
         }
         self.happened.push_back((Happening::StepEnd(current.step.id), false));

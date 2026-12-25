@@ -7,6 +7,7 @@ pub mod log;
 pub mod model;
 pub mod platform;
 pub mod runner;
+pub mod sender;
 pub mod share;
 pub mod store;
 pub mod ui;

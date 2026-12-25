@@ -147,7 +147,9 @@ impl App {
             move |event| {
                 match event {
                     // Not through the window, so that it also works if that is stuck.
-                    Event::Hotkey => controls.toggle(),
+                    Event::Hotkey => {
+                        controls.toggle();
+                    }
                     Event::Leaving => controls.leave(),
                     Event::Input(input, edge) => controls.input(input, edge),
                     Event::Captured(_) | Event::Picked(_) => {

@@ -5,9 +5,8 @@ use crate::{
     engine::{Command, Engine, Next, Progress},
     log,
     model::{Edge, Input, Setup, Step},
-    platform::{
-        Alarm, Blocked, Clock, Sender, Target, cursor, missed_releases, run_ended, run_started,
-    },
+    platform::{Blocked, Desktop, System},
+    sender::Sender,
 };
 use std::{
     fs,
@@ -78,7 +77,8 @@ struct Shared {
     order: Mutex<Order>,
     stop: AtomicBool,
     status: Mutex<Status>,
-    alarm: Alarm,
+    /// Ends the wait of the run.
+    alarm: Box<dyn Fn() + Send + Sync>,
     /// Called when the state changes.
     changed: Box<dyn Fn() + Send + Sync>,
 }
@@ -111,20 +111,30 @@ impl Controls {
         self.end(&mut lock(&self.0.order), End::Left);
     }
 
-    /// What the hotkey does. It starts at once, or stops.
-    pub fn toggle(&self) {
+    /// What the hotkey does. It starts at once, or stops. Returns false if there is nothing to start.
+    pub fn toggle(&self) -> bool {
         let mut order = lock(&self.0.order);
         if order.active {
             self.end(&mut order, End::Stopped);
         } else if let Some(setup) = order.armed.clone() {
             self.begin(&mut order, setup, Duration::ZERO);
+        } else {
+            return false;
         }
+        true
+    }
+
+    /// What the Pause key does.
+    pub fn toggle_pause(&self) {
+        let mut order = lock(&self.0.order);
+        order.paused = !order.paused;
+        self.wake();
     }
 
     /// Releases everything, and goes on from the same place after `pause(false)`.
     pub fn pause(&self, paused: bool) {
         lock(&self.0.order).paused = paused;
-        self.0.alarm.ring();
+        self.wake();
     }
 
     /// The user pressed or released something that the run waits for.
@@ -132,8 +142,12 @@ impl Controls {
         let mut order = lock(&self.0.order);
         if order.active {
             order.inputs.push((input, edge));
-            self.0.alarm.ring();
+            self.wake();
         }
+    }
+
+    fn wake(&self) {
+        (self.0.alarm)();
     }
 
     pub fn status(&self) -> Status {
@@ -153,14 +167,14 @@ impl Controls {
             if delay.is_zero() { State::Running } else { State::Countdown(Instant::now() + delay) };
         *lock(&self.0.status) = Status { state, ..Status::default() };
         self.0.stop.store(false, SeqCst);
-        self.0.alarm.ring();
+        self.wake();
     }
 
     fn end(&self, order: &mut Order, end: End) {
         if order.active {
             order.stop.get_or_insert(end);
             self.0.stop.store(true, SeqCst);
-            self.0.alarm.ring();
+            self.wake();
         }
     }
 }
@@ -176,30 +190,10 @@ impl Runner {
         folder: &Path,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let note = folder.join("held.json");
-        if let Ok(bytes) = fs::read(&note) {
-            if let Ok(commands) = serde_json::from_slice::<Vec<Command>>(&bytes) {
-                Sender::release_leftovers(&commands);
-            }
-            let _ = fs::remove_file(&note);
-        }
-        let clock = Clock::new()?;
-        let shared = Arc::new(Shared {
-            order: Mutex::default(),
-            stop: AtomicBool::new(false),
-            status: Mutex::default(),
-            alarm: clock.alarm(),
-            changed: Box::new(changed),
-        });
-        let mut worker = Worker {
-            shared: shared.clone(),
-            clock,
-            sender: Sender::default(),
-            target: Target::default(),
-            note,
-            noted: false,
-            unsent: false,
-        };
+        let system = Desktop::new()?;
+        let alarm = system.alarm();
+        let shared = Arc::new(Shared::new(Box::new(move || alarm.ring()), Box::new(changed)));
+        let mut worker = Worker::new(system, shared.clone(), folder.join("held.json"));
         let thread =
             std::thread::Builder::new().name("runner".into()).spawn(move || worker.work())?;
         Ok(Self { controls: Controls(shared), thread: Some(thread) })
@@ -217,25 +211,54 @@ impl Drop for Runner {
             self.controls.end(&mut order, End::Stopped);
             order.quit = true;
         }
-        self.controls.0.alarm.ring();
+        self.controls.wake();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
 }
 
-struct Worker {
+impl Shared {
+    fn new(alarm: Box<dyn Fn() + Send + Sync>, changed: Box<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            order: Mutex::default(),
+            stop: AtomicBool::new(false),
+            status: Mutex::default(),
+            alarm,
+            changed,
+        }
+    }
+}
+
+struct Worker<S: System> {
     shared: Arc<Shared>,
-    clock: Clock,
-    sender: Sender,
-    target: Target,
+    sender: Sender<S>,
     note: PathBuf,
     noted: bool,
     /// Windows didn't take a release, so it has to be sent again.
     unsent: bool,
+    /// The last thing in the way that is in the log. Not every time, as that can be often.
+    logged: Option<Blocked>,
 }
 
-impl Worker {
+impl<S: System> Worker<S> {
+    /// Takes over what a run left down that was cut off, according to the note.
+    fn new(system: S, shared: Arc<Shared>, note: PathBuf) -> Self {
+        let mut sender = Sender::new(system);
+        let left = fs::read(&note);
+        if let Ok(commands) = left.as_deref().map(serde_json::from_slice::<Vec<Command>>) {
+            sender.adopt(&commands.unwrap_or_default());
+        }
+        let mut worker =
+            Self { shared, sender, note, noted: left.is_ok(), unsent: false, logged: None };
+        if worker.sender.holds_anything() {
+            log::write("The last run was cut off. What it held is released");
+            worker.unsent = true;
+        }
+        worker.remove_note();
+        worker
+    }
+
     fn work(&mut self) {
         loop {
             let (start, quit) = {
@@ -247,7 +270,7 @@ impl Worker {
                     .unwrap_or(End::Crashed);
                 self.release();
                 self.remove_note();
-                run_ended();
+                self.sender.system.run_ended();
                 let presses = lock(&self.shared.status).progress.total;
                 log::write(&format!("Run ended: {end:?}, after {presses} presses"));
                 // Idle has to be visible before the next run can begin.
@@ -259,31 +282,33 @@ impl Worker {
             } else if self.sender.holds_anything() {
                 self.release();
                 self.remove_note();
-                self.clock.wait(LOOK_AGAIN);
+                self.sender.system.wait(LOOK_AGAIN);
             } else {
-                self.clock.wait_for_alarm();
+                self.sender.system.wait_for_alarm();
             }
         }
     }
 
     fn run(&mut self, setup: Setup, delay: Duration) -> End {
-        let start = Instant::now() + delay;
+        let start = self.sender.system.now() + delay;
         lock(&self.shared.status).progress = Progress::default();
-        run_started(setup.watched());
+        self.logged = None;
+        self.sender.system.run_started(setup.watched());
         let (order, beside) = (setup.order.len(), setup.beside.len());
         log::write(&format!("Run started: {order} steps in order, {beside} at the same time"));
         if !delay.is_zero() {
             self.set_state(State::Countdown(start), None);
-            while let Some(left) = start.checked_duration_since(Instant::now()) {
+            while let Some(left) = start.checked_duration_since(self.sender.system.now()) {
                 if let Some(end) = self.stopped() {
                     return end;
                 }
-                self.clock.wait(left);
+                self.sender.system.wait(left);
             }
         }
         let shared = setup.steps().filter(|(step, beside)| step.follows_its_own_input(*beside));
         self.sender.share(shared.map(|(step, _)| step.input()).collect());
-        self.write_note(&releases(&setup));
+        let left = self.sender.releases();
+        self.write_note(&[left, releases(&setup)].concat());
         // A trigger only counts from the first press on.
         lock(&self.shared.order).inputs.clear();
 
@@ -303,8 +328,9 @@ impl Worker {
                 }
                 order.paused
             };
-            let now = start.elapsed();
+            let now = self.since(start);
             if self.unsent {
+                self.unsent = false;
                 let held: Vec<Input> = engine.holding().flat_map(Step::inputs).collect();
                 self.send_releases(&self.sender.releases_except(&held));
             }
@@ -332,21 +358,20 @@ impl Worker {
                 deaf |= matches!(blocked, Blocked::Admin | Blocked::Refused);
                 self.release();
                 self.set_progress(engine.progress());
-                self.set_state(State::Waiting(blocked), None);
-                self.clock.wait(LOOK_AGAIN);
+                self.wait_out(blocked);
                 continue;
             }
+            waiting = None;
             // Does nothing unless something was paused or lost.
             if held.iter().any(|step| step.holds() && self.sender.lost(step)) {
                 engine.pause(now);
             }
             if std::mem::take(&mut deaf) {
-                for input in missed_releases() {
+                for input in self.sender.system.missed_releases() {
                     engine.input(input, Edge::Release);
                 }
             }
             if engine.is_paused() {
-                waiting = None;
                 self.release();
                 engine.resume(now);
             }
@@ -366,7 +391,9 @@ impl Worker {
                     if !commands.iter().any(press) {
                         self.send_releases(&commands);
                     } else if !self.sender.send(&commands) {
-                        engine.pause(now);
+                        engine.refuse(now);
+                        self.release();
+                        self.wait_out(Blocked::Refused);
                     }
                 }
                 Next::Refused => continue,
@@ -374,7 +401,7 @@ impl Worker {
                     let look = !held.is_empty() || self.unsent;
                     let time = if look { time.min(now + LOOK_AGAIN) } else { time };
                     self.set_progress(engine.progress());
-                    self.clock.wait(time.saturating_sub(start.elapsed()));
+                    self.sender.system.wait(time.saturating_sub(self.since(start)));
                 }
                 Next::WaitForUser => {
                     self.set_progress(engine.progress());
@@ -391,16 +418,30 @@ impl Worker {
 
     /// What is in the way of a press by this step.
     fn blocked(&mut self, step: &Step) -> Option<Blocked> {
-        let in_use = || self.sender.in_use(step).then_some(Blocked::InUse);
-        self.target.blocked(step).or_else(in_use)
+        let in_use = |sender: &Sender<S>| sender.in_use(step).then_some(Blocked::InUse);
+        self.sender.system.blocked(step).or_else(|| in_use(&self.sender))
+    }
+
+    /// Says what is in the way, and gives it a moment.
+    fn wait_out(&mut self, blocked: Blocked) {
+        if self.logged != Some(blocked) {
+            self.logged = Some(blocked);
+            log::write(&format!("Run waits: {blocked:?}"));
+        }
+        self.set_state(State::Waiting(blocked), None);
+        self.sender.system.wait(LOOK_AGAIN);
+    }
+
+    fn since(&self, start: Instant) -> Duration {
+        self.sender.system.now().saturating_duration_since(start)
     }
 
     /// Waits for the user, or for a release that Windows didn't take yet.
     fn rest(&mut self, longest: Duration) {
         if self.sender.holds_anything() && longest < Duration::MAX {
-            self.clock.wait(longest);
+            self.sender.system.wait(longest);
         } else {
-            self.clock.wait_for_alarm();
+            self.sender.system.wait_for_alarm();
         }
     }
 
@@ -414,6 +455,7 @@ impl Worker {
 
     /// Releases everything that is still down.
     fn release(&mut self) {
+        self.unsent = false;
         if self.sender.holds_anything() {
             self.send_releases(&self.sender.releases());
         }
@@ -423,8 +465,10 @@ impl Worker {
     /// report input that an administrator window ignored, so that has to be checked first.
     fn send_releases(&mut self, commands: &[Command]) {
         let button = commands.iter().any(|c| matches!(c, Command::MouseUp(_)));
-        let mouse = button.then(|| self.sender.spot().or_else(cursor)).flatten();
-        self.unsent = self.target.ignores(mouse) || !self.sender.send(commands);
+        let sender = &mut self.sender;
+        let mouse = button.then(|| sender.spot().or_else(|| sender.system.cursor())).flatten();
+        // One that works says nothing about one before it that didn't.
+        self.unsent |= sender.system.ignores(mouse) || !sender.send(commands);
     }
 
     fn remove_note(&mut self) {
@@ -436,8 +480,11 @@ impl Worker {
 
     /// Writes down what to release at the next start, in case Clickwork is killed now.
     fn write_note(&mut self, releases: &[Command]) {
-        if let Ok(bytes) = serde_json::to_vec(releases) {
-            self.noted = fs::write(&self.note, bytes).is_ok();
+        let bytes = serde_json::to_vec(releases).unwrap_or_default();
+        let written = fs::write(&self.note, bytes);
+        self.noted = written.is_ok();
+        if let Err(error) = written {
+            log::write(&format!("What the run holds can't be noted: {error}"));
         }
     }
 
@@ -457,3 +504,6 @@ fn releases(setup: &Setup) -> Vec<Command> {
     let steps = setup.steps().map(|(step, _)| step);
     steps.flat_map(|step| step.inputs().into_iter().rev().map(Command::release)).collect()
 }
+
+#[cfg(test)]
+mod tests;
