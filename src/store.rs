@@ -3,6 +3,7 @@
 
 use crate::model::{Key, Setup};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{
     env, fs, io,
     io::Write,
@@ -11,7 +12,8 @@ use std::{
     thread::JoinHandle,
 };
 
-const VERSION: u32 = 1;
+/// 1 had a single step, with everything in `setup` itself.
+const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -93,9 +95,35 @@ fn read(path: &Path) -> File {
     };
     match serde_json::from_slice::<Header>(&bytes) {
         Ok(header) if header.version > VERSION => File::Newer,
-        Ok(_) => serde_json::from_slice(&bytes).map_or(File::Damaged, |s| File::Good(Box::new(s))),
+        Ok(header) => serde_json::from_slice(&bytes)
+            .and_then(|value| {
+                serde_json::from_value(if header.version < 2 { with_steps(value) } else { value })
+            })
+            .map_or(File::Damaged, |settings| File::Good(Box::new(settings))),
         Err(_) => File::Damaged,
     }
+}
+
+/// Turns version 1 into version 2.
+fn with_steps(mut settings: Value) -> Value {
+    settings["version"] = json!(VERSION);
+    let Some(old) = settings["setup"].as_object() else { return settings };
+    let mut step = old.clone();
+    step.entry("times").or_insert(json!(100));
+    let time = step.remove("time_ms");
+    if let Some(device) = step.remove("device") {
+        step.insert("kind".into(), device);
+    }
+    let stop = match step.remove("stop") {
+        Some(stop) if stop == "Times" => json!("Rounds"),
+        Some(stop) => stop,
+        None => json!("Hotkey"),
+    };
+    settings["setup"] = json!({ "order": [step], "stop": stop, "rounds": 1 });
+    if let Some(time) = time {
+        settings["setup"]["time_ms"] = time;
+    }
+    settings
 }
 
 /// Reads the settings. Without a file it returns the defaults.
@@ -173,6 +201,7 @@ impl Drop for Saver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Action, Button, Combo, Kind, Step, StopRule};
 
     fn test_folder(name: &str) -> PathBuf {
         let folder = env::temp_dir().join("clickwork-store").join(name);
@@ -181,7 +210,8 @@ mod tests {
     }
 
     fn with_interval(interval_ms: u32) -> Settings {
-        let setup = Setup { interval_ms, ..Setup::default() };
+        let mut setup = Setup::default();
+        setup.order[0].interval_ms = interval_ms;
         Settings { setup, window: Some((-40.0, 12.5)), ..Settings::default() }
     }
 
@@ -237,7 +267,7 @@ mod tests {
     fn a_newer_file_is_never_overwritten() {
         let folder = test_folder("newer");
         fs::create_dir_all(&folder).unwrap();
-        let newer = br#"{"version":2,"setup":{"steps":[]}}"#;
+        let newer = br#"{"version":3,"setup":{"steps":[]}}"#;
         fs::write(folder.join("settings.json"), newer).unwrap();
         assert_eq!(load(&folder), (Settings::default(), Some(Notice::Newer)));
         assert!(save(&folder, &with_interval(1)).is_err());
@@ -251,6 +281,39 @@ mod tests {
         fs::write(folder.join("settings.json"), br#"{"version":1,"setup":{"interval_ms":7}}"#)
             .unwrap();
         let expected = Settings { window: None, ..with_interval(7) };
+        assert_eq!(load(&folder), (expected, None));
+    }
+
+    #[test]
+    fn settings_from_before_there_were_steps_are_converted() {
+        let folder = test_folder("version-1");
+        fs::create_dir_all(&folder).unwrap();
+        let old = br#"{"version":1,"hotkey":{"scan":65,"extended":false},"countdown":5,"setup":{
+            "device":"Key","button":"Right","clicks":2,"combo":{"ctrl":true,"shift":false,
+            "alt":false,"win":false,"key":{"scan":33,"extended":false}},"action":"Hold",
+            "interval_ms":250,"press_ms":30,"fixed_spot":true,"spot":[5,-6],"stop":"Times",
+            "times":7,"time_ms":900}}"#;
+        fs::write(folder.join("settings.json"), old).unwrap();
+        let step = Step {
+            kind: Kind::Key,
+            button: Button::Right,
+            clicks: 2,
+            combo: Combo { ctrl: true, ..Combo::plain(Key::new(33)) },
+            action: Action::Hold,
+            interval_ms: 250,
+            press_ms: 30,
+            fixed_spot: true,
+            spot: Some((5, -6)),
+            times: 7,
+            ..Step::default()
+        };
+        let setup =
+            Setup { order: vec![step], stop: StopRule::Rounds, time_ms: 900, ..Setup::default() };
+        let expected =
+            Settings { setup, hotkey: Key::new(65), countdown: 5, ..Settings::default() };
+        assert_eq!(load(&folder), (expected.clone(), None));
+        save(&folder, &expected).unwrap();
+        assert_eq!(fs::read(folder.join("settings.old.json")).unwrap(), old, "the old one is kept");
         assert_eq!(load(&folder), (expected, None));
     }
 

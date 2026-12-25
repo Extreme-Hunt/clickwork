@@ -5,11 +5,11 @@
 #![allow(clippy::missing_const_for_thread_local)]
 
 use super::{TAG, key_is_down, target, virtual_key};
-use crate::model::{Combo, Key};
+use crate::model::{Button, Combo, Edge, Input, Key};
 use std::{
     cell::RefCell,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-    sync::mpsc,
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+    sync::{Mutex, PoisonError, mpsc},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -35,6 +35,8 @@ pub enum Event {
     Captured(Combo),
     /// `None` if it was canceled.
     Picked(Option<(i32, i32)>),
+    /// The user pressed or released something that the run waits for.
+    Input(Input, Edge),
     /// The screen is being locked, or Windows goes to sleep or shuts down.
     Leaving,
 }
@@ -42,11 +44,15 @@ pub enum Event {
 /// Keys that are down because the user pressed them: one bit for each key.
 static HELD: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// What the run waits for. Everything else that the user does is ignored.
+static WATCHED: Mutex<Vec<Input>> = Mutex::new(vec![]);
+static LISTENER: AtomicU32 = AtomicU32::new(0);
 
 const SET_HOTKEY: u32 = WM_APP;
 const CAPTURE: u32 = WM_APP + 1;
 const PICK: u32 = WM_APP + 2;
 const CANCEL: u32 = WM_APP + 3;
+const WATCH: u32 = WM_APP + 4;
 
 const LEFT_CTRL: Key = Key::new(0x1D);
 const RIGHT_CTRL: Key = Key { scan: 0x1D, extended: true };
@@ -62,10 +68,27 @@ const MODIFIERS: [Key; 8] =
 /// Longer than the longest delay before Windows repeats a held key.
 const REPEAT: Duration = Duration::from_millis(1100);
 
+/// From now on, `watched` is reported as `Event::Input`.
+///
 /// While running, the hotkey also counts together with Ctrl, Shift, Alt or Win, so that it always
 /// stops the run. Otherwise Ctrl+F6 and the like stay available to other apps.
-pub fn set_running(running: bool) {
+pub fn run_started(watched: Vec<Input>) {
+    set_run(true, watched);
+}
+
+pub fn run_ended() {
+    set_run(false, vec![]);
+}
+
+fn set_run(running: bool, watched: Vec<Input>) {
+    *WATCHED.lock().unwrap_or_else(PoisonError::into_inner) = watched;
     RUNNING.store(running, Relaxed);
+    // The listening thread has to set or remove the mouse hook itself.
+    let _ = unsafe { PostThreadMessageW(LISTENER.load(Relaxed), WATCH, WPARAM(0), LPARAM(0)) };
+}
+
+fn is_watched(input: Input) -> bool {
+    RUNNING.load(Relaxed) && WATCHED.lock().unwrap_or_else(PoisonError::into_inner).contains(&input)
 }
 
 fn bit(key: Key) -> (usize, u64) {
@@ -160,7 +183,9 @@ struct State {
     capturing: bool,
     /// Keys whose press was kept from other apps, so their release is too.
     swallowed: Vec<Key>,
+    /// Only while picking a spot, or while a run waits for a mouse button.
     mouse_hook: Option<HHOOK>,
+    picking: bool,
     /// The click has been chosen, and its release is still to come.
     picked: bool,
 }
@@ -184,6 +209,7 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
         capturing: false,
         swallowed: vec![],
         mouse_hook: None,
+        picking: false,
         picked: false,
     }));
     unsafe {
@@ -197,6 +223,7 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
         };
         let window = notice_window();
         register(hotkey);
+        LISTENER.store(GetCurrentThreadId(), Relaxed);
         let _ = ready.send(Ok(GetCurrentThreadId()));
 
         let mut message = MSG::default();
@@ -224,6 +251,9 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
                 }
                 CAPTURE => with_state(|state| state.capturing = true),
                 PICK => with_state(State::start_picking),
+                WATCH => with_state(|state| {
+                    state.update_mouse_hook();
+                }),
                 CANCEL => with_state(|state| {
                     state.capturing = false;
                     if !state.picked {
@@ -234,7 +264,11 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
             }
         }
         let _ = UnhookWindowsHookEx(hook);
-        with_state(State::stop_picking);
+        LISTENER.store(0, Relaxed);
+        with_state(|state| {
+            state.picking = false;
+            state.remove_mouse_hook();
+        });
         let _ = UnregisterHotKey(None, 1);
         if let Ok(window) = window {
             let _ = DestroyWindow(window);
@@ -330,10 +364,14 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        if info.dwExtraInfo != TAG
-            && with_state(|state| state.click(wparam.0 as u32, (info.pt.x, info.pt.y)))
-        {
-            return LRESULT(1);
+        if info.dwExtraInfo != TAG && wparam.0 as u32 != WM_MOUSEMOVE {
+            let message = wparam.0 as u32;
+            if with_state(|state| {
+                state.report(message, info.mouseData >> 16);
+                state.click(message, (info.pt.x, info.pt.y))
+            }) {
+                return LRESULT(1);
+            }
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -356,6 +394,11 @@ impl State {
     fn key(&mut self, key: Key, down: bool) -> bool {
         let was_held = pressed_by_user(key);
         set_held(key, down);
+        // A key that is held repeats itself, which is still one press.
+        if down != was_held && is_watched(Input::Key(key)) {
+            let edge = if down { Edge::Press } else { Edge::Release };
+            (self.on_event)(Event::Input(Input::Key(key), edge));
+        }
         if !down {
             if key == self.hotkey {
                 self.hotkey_down = None;
@@ -368,7 +411,7 @@ impl State {
             }
             return true;
         }
-        if self.capturing || self.mouse_hook.is_some() {
+        if self.capturing || self.picking {
             if self.swallowed.contains(&key) {
                 return true;
             }
@@ -393,7 +436,7 @@ impl State {
             }
             return true;
         }
-        if self.mouse_hook.is_some() && !self.picked && key == Key::new(0x01) {
+        if self.picking && !self.picked && key == Key::new(0x01) {
             self.swallowed.push(key);
             self.stop_picking();
             (self.on_event)(Event::Picked(None));
@@ -421,8 +464,30 @@ impl State {
         (self.on_event)(Event::Captured(combo));
     }
 
+    /// Reports a mouse button that the run waits for.
+    fn report(&self, message: u32, side: u32) {
+        let side = if side == 1 { Button::Back } else { Button::Forward };
+        let (button, edge) = match message {
+            WM_LBUTTONDOWN => (Button::Left, Edge::Press),
+            WM_LBUTTONUP => (Button::Left, Edge::Release),
+            WM_MBUTTONDOWN => (Button::Middle, Edge::Press),
+            WM_MBUTTONUP => (Button::Middle, Edge::Release),
+            WM_RBUTTONDOWN => (Button::Right, Edge::Press),
+            WM_RBUTTONUP => (Button::Right, Edge::Release),
+            WM_XBUTTONDOWN => (side, Edge::Press),
+            WM_XBUTTONUP => (side, Edge::Release),
+            _ => return,
+        };
+        if is_watched(Input::Button(button)) {
+            (self.on_event)(Event::Input(Input::Button(button), edge));
+        }
+    }
+
     /// Handles a mouse event while picking. Returns whether to keep it from other apps.
     fn click(&mut self, message: u32, at: (i32, i32)) -> bool {
+        if !self.picking {
+            return false;
+        }
         match message {
             WM_LBUTTONDOWN | WM_RBUTTONDOWN if !self.picked => {
                 self.picked = true;
@@ -447,16 +512,33 @@ impl State {
     fn start_picking(&mut self) {
         self.capturing = false;
         self.picked = false;
-        if self.mouse_hook.is_none() {
-            match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0) } {
-                Ok(hook) => self.mouse_hook = Some(hook),
-                Err(_) => (self.on_event)(Event::Picked(None)),
-            }
+        self.picking = true;
+        if !self.update_mouse_hook() {
+            self.picking = false;
+            (self.on_event)(Event::Picked(None));
         }
     }
 
     fn stop_picking(&mut self) {
         self.picked = false;
+        self.picking = false;
+        self.update_mouse_hook();
+    }
+
+    /// Sets the mouse hook if it is needed, and removes it if not. Returns false if Windows refuses.
+    fn update_mouse_hook(&mut self) -> bool {
+        let buttons = [Button::Left, Button::Middle, Button::Right, Button::Back, Button::Forward];
+        if !self.picking && !buttons.iter().any(|b| is_watched(Input::Button(*b))) {
+            self.remove_mouse_hook();
+        } else if self.mouse_hook.is_none() {
+            self.mouse_hook =
+                unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0) }.ok();
+            return self.mouse_hook.is_some();
+        }
+        true
+    }
+
+    fn remove_mouse_hook(&mut self) {
         if let Some(hook) = self.mouse_hook.take() {
             let _ = unsafe { UnhookWindowsHookEx(hook) };
         }

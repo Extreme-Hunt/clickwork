@@ -1,10 +1,10 @@
 //! Controls that look like keys, and the rows they are in.
 
-use super::theme::{self, ON_ACTION, bold, focus_ring, key_cap, palette};
+use super::theme::{self, INK, ON_ACTION, bold, focus_ring, key_cap, palette};
 use eframe::egui::{
-    Align, Align2, Button, Color32, FontId, Id, Layout, Rect, Response, RichText, Sense, Stroke,
-    TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, accesskit::Role,
-    pos2, vec2,
+    Align, Align2, Button, Color32, FontFamily, FontId, Id, Layout, Rect, Response, RichText,
+    Sense, Stroke, StrokeKind, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, ViewportCommand,
+    WidgetInfo, accesskit::Role, containers::menu::MenuButton, pos2, vec2,
 };
 
 pub const ROW: f32 = 36.0;
@@ -42,7 +42,7 @@ pub fn choices<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T,
     for (i, (value, name)) in options.iter().enumerate() {
         let left = area.left() + width * i as f32;
         let cell = Rect::from_min_size(pos2(left, area.top()), vec2(width, ROW)).shrink(3.0);
-        let response = ui.interact(cell, Id::unique(name), Sense::click());
+        let response = ui.interact(cell, ui.scope_id().with(name), Sense::click());
         let selected = *current == *value;
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, *name));
         if response.clicked() {
@@ -57,8 +57,8 @@ pub fn choices<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T,
             }
             colors.text
         };
-        let font = if selected { bold(16.0) } else { FontId::proportional(16.0) };
-        ui.painter().text(cell.center(), Align2::CENTER_CENTER, name, font, ink);
+        let family = if selected { theme::strong() } else { FontFamily::Proportional };
+        fit_line(ui, cell.shrink2(vec2(2.0, 0.0)), name, FontId::new(16.0, family), ink);
         if response.has_focus() {
             focus_ring(ui, cell, colors.accent, 7);
         }
@@ -102,7 +102,7 @@ pub fn number(ui: &mut Ui, text: &mut String, name: &str, width: f32, wrong: boo
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(name));
     if wrong {
         let edge = Stroke::new(2.0, colors.error);
-        ui.painter().rect_stroke(response.rect, 8, edge, eframe::egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(response.rect, 8, edge, StrokeKind::Inside);
     }
     if response.has_focus() {
         focus_ring(ui, response.rect, colors.accent, 8);
@@ -138,6 +138,22 @@ pub fn button(ui: &mut Ui, name: &str) -> Response {
     response
 }
 
+/// A plain button that opens a list of things to choose from.
+pub fn menu(ui: &mut Ui, name: &str, entries: impl FnOnce(&mut Ui)) {
+    let colors = palette(ui);
+    let face = Button::new(name)
+        .fill(colors.control)
+        .min_size(vec2(0.0, ROW))
+        .wrap_mode(TextWrapMode::Extend);
+    let (response, _) = MenuButton::from_button(face).ui(ui, |ui| {
+        ui.spacing_mut().button_padding = vec2(12.0, 6.0);
+        entries(ui);
+    });
+    if response.has_focus() {
+        focus_ring(ui, response.rect, colors.accent, 8);
+    }
+}
+
 /// A key to click on, to choose another one. `label` is what a screen reader says.
 pub fn key_button(ui: &mut Ui, size: Vec2, name: &str, label: &str, listening: bool) -> Response {
     let colors = palette(ui);
@@ -167,13 +183,34 @@ pub fn key_button(ui: &mut Ui, size: Vec2, name: &str, label: &str, listening: b
     response
 }
 
-/// Centers text, and makes it smaller if it doesn't fit.
+/// Centers bold text on a key, and makes it smaller if it doesn't fit.
 pub fn fit_text(ui: &Ui, area: Rect, text: &str, size: f32, color: Color32) {
-    let layout = |size| ui.painter().layout_no_wrap(text.into(), bold(size), color);
-    let mut galley = layout(size);
-    let room = area.width() - 16.0;
-    if galley.size().x > room {
-        galley = layout((size * room / galley.size().x).max(9.0));
+    fit_line(ui, area.shrink2(vec2(8.0, 0.0)), text, bold(size), color);
+}
+
+fn fit_line(ui: &Ui, area: Rect, text: &str, font: FontId, color: Color32) {
+    let layout = |size| {
+        let font = FontId::new(size, font.family.clone());
+        ui.painter().layout_no_wrap(text.into(), font, color)
+    };
+    let mut galley = layout(font.size);
+    if galley.size().x > area.width() {
+        galley = layout((font.size * area.width() / galley.size().x).max(9.0));
     }
-    ui.painter().galley(area.center() - galley.size() / 2.0, galley, theme::INK);
+    ui.painter().galley(area.center() - galley.size() / 2.0, galley, color);
+}
+
+/// A white button on the running color.
+pub fn light_button(ui: &mut Ui, name: &str, height: f32) -> Response {
+    let text = ui.painter().layout_no_wrap(name.into(), bold(17.0), INK);
+    let size = vec2(text.size().x + 28.0, height);
+    let (area, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    ui.painter().rect_filled(area, 9, Color32::WHITE);
+    if response.hovered() || response.has_focus() {
+        let edge = Stroke::new(3.0, INK);
+        ui.painter().rect_stroke(area.shrink(3.0), 7, edge, StrokeKind::Inside);
+    }
+    ui.painter().galley(area.center() - text.size() / 2.0, text, INK);
+    response
 }

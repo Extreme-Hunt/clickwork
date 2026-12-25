@@ -1,14 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use clickwork::{
-    model::Setup,
+    model::{Setup, StopRule},
     platform::{self, Event, Instance, Listener, Panel},
     runner::{Controls, Runner, State},
     store::{self, Notice, Saver, Settings},
-    ui::{Act, Choosing, PANEL_WIDTH, View, WIDTH, theme},
+    ui::{Act, Choosing, PANEL_WIDTH, View, theme},
 };
 use eframe::egui::{
-    self, Context, Ui, UserAttentionType, ViewportBuilder, ViewportCommand, WindowLevel, vec2,
+    self, Context, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, WindowLevel, vec2,
 };
 use std::{
     io,
@@ -28,9 +28,9 @@ fn main() -> eframe::Result {
         .with_title(name)
         .with_icon(eframe::icon_data::from_png_bytes(icon).unwrap_or_default())
         .with_resizable(false)
-        .with_maximize_button(false)
-        .with_inner_size([WIDTH, 720.0]);
+        .with_maximize_button(false);
     let (settings, notice) = store::load(&store::folder());
+    let viewport = viewport.with_inner_size([View::new(settings.clone()).width(), 720.0]);
     let viewport = match settings.window {
         Some((x, y)) => viewport.with_position([x, y]),
         None => viewport,
@@ -70,7 +70,8 @@ struct App {
     saves: Receiver<Option<io::Error>>,
     saved: Settings,
     armed: Option<Setup>,
-    height: f32,
+    /// The size that the window was last given.
+    size: Vec2,
     placed: bool,
     panel: Option<Panel>,
     closing: Option<Panel>,
@@ -104,6 +105,7 @@ impl App {
                     // Not through the window, so that it also works if that is stuck.
                     Event::Hotkey => controls.toggle(),
                     Event::Leaving => controls.leave(),
+                    Event::Input(input, edge) => controls.input(input, edge),
                     Event::Captured(_) | Event::Picked(_) => {
                         let _ = sender.send(event);
                     }
@@ -144,7 +146,7 @@ impl App {
             saves,
             saved: settings,
             armed: None,
-            height: 0.0,
+            size: Vec2::ZERO,
             placed: false,
             panel: None,
             closing: None,
@@ -158,9 +160,6 @@ impl App {
         for event in self.events.try_iter() {
             let choosing = self.view.choosing.take();
             match (event, choosing) {
-                (Event::Captured(combo), Some(Choosing::Key)) => {
-                    self.view.settings.setup.combo = combo;
-                }
                 (Event::Captured(combo), Some(Choosing::Hotkey)) => {
                     if self.view.choose_hotkey(combo.key)
                         && let Some(listener) = &self.listener
@@ -168,9 +167,8 @@ impl App {
                         listener.set_hotkey(combo.key);
                     }
                 }
-                (Event::Picked(Some(spot)), Some(Choosing::Spot)) => {
-                    self.view.settings.setup.spot = Some(spot);
-                }
+                (Event::Captured(combo), Some(what)) => self.view.choose_key(what, combo),
+                (Event::Picked(Some(spot)), Some(Choosing::Spot)) => self.view.choose_spot(spot),
                 _ => {}
             }
         }
@@ -189,13 +187,22 @@ impl App {
                     self.controls.start(setup.clone(), countdown);
                 }
             }
+            Act::TryOnce => {
+                if let Some(setup) = self.view.ready() {
+                    let once = Setup { stop: StopRule::Rounds, rounds: 1, ..setup.clone() };
+                    let countdown = Duration::from_secs(self.view.settings.countdown.into());
+                    self.view.trying = true;
+                    self.controls.start(once, countdown);
+                }
+            }
             Act::Stop => self.controls.stop(),
+            Act::Pause(paused) => self.controls.pause(paused),
             Act::Choose(what) => {
                 let Some(listener) = &self.listener else { return };
                 listener.cancel();
                 match what {
-                    Choosing::Key | Choosing::Hotkey => listener.capture_key(),
                     Choosing::Spot => listener.pick_spot(),
+                    _ => listener.capture_key(),
                 }
                 self.view.choosing = Some(what);
             }
@@ -227,18 +234,18 @@ impl App {
                 if let Some((x, y)) = self.view.settings.panel {
                     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x, y)));
                 }
-                self.height = 0.0;
+                self.size = Vec2::ZERO;
             } else if let Some(outer) = ctx.input(|input| input.viewport().outer_rect)
-                && self.height > 0.0
+                && self.size.y > 0.0
             {
                 self.view.settings.panel = Some((outer.left().round(), outer.top().round()));
             }
             if let Some(panel) = &self.panel {
                 panel.keep();
             }
-            if height > 0.0 && height != self.height {
-                self.height = height;
-                let size = vec2(PANEL_WIDTH, height);
+            let size = vec2(PANEL_WIDTH, height);
+            if height > 0.0 && size != self.size {
+                self.size = size;
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
             }
         } else if let Some(panel) = self.panel.take() {
@@ -247,7 +254,7 @@ impl App {
             if let Some((x, y)) = self.view.settings.window {
                 ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x, y)));
             }
-            self.height = 0.0;
+            self.size = Vec2::ZERO;
             // After the commands above have been carried out.
             self.closing = Some(panel);
             ctx.request_repaint();
@@ -263,12 +270,19 @@ impl App {
             (viewport.monitor_size, viewport.outer_rect, input.pixels_per_point())
         });
         let highest = screen.map_or(f32::INFINITY, |size| size.y - 90.0);
-        let height = self.view.height.min(highest).round();
-        if height > 0.0 && height != self.height {
-            self.height = height;
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(WIDTH, height)));
+        let size = vec2(self.view.width(), self.view.height.min(highest).round());
+        let wider = size.x - self.size.x;
+        if size.y > 0.0 && size != self.size {
+            self.size = size;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
         }
         let Some(outer) = outer else { return };
+        // A list of steps that would stick out of the screen is moved back onto it.
+        let right = (outer.right_top() + vec2(wider, 10.0)) * scale;
+        if self.placed && wider > 0.0 && !platform::on_screen((right.x as i32, right.y as i32)) {
+            let left = (outer.left() - wider).max(0.0);
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(left, outer.top())));
+        }
         if !self.placed {
             self.placed = true;
             let title = outer.center_top() * scale;
@@ -289,24 +303,29 @@ impl eframe::App for App {
         self.view.status = self.controls.status();
         let idle = self.view.status.state == State::Idle;
         // Someone who went elsewhere doesn't want their next key to be taken.
-        let choosing_key = matches!(self.view.choosing, Some(Choosing::Key | Choosing::Hotkey));
+        let choosing_key = !matches!(self.view.choosing, None | Some(Choosing::Spot));
         if self.view.choosing.is_some() && (!idle || choosing_key && !ctx.input(|i| i.focused)) {
             self.cancel_choosing();
         }
-        if !idle && ui.interact(ui.max_rect(), ui.scope_id(), egui::Sense::drag()).drag_started() {
+        if idle {
+            self.view.trying = false;
+        }
+        let panel = !idle && !self.view.trying;
+        if panel && ui.interact(ui.max_rect(), ui.scope_id(), egui::Sense::drag()).drag_started() {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         for act in self.view.show(ui) {
             self.act(act, &ctx);
         }
-        self.show_panel(&ctx, !idle);
-        if idle {
+        self.show_panel(&ctx, panel);
+        if !panel {
             self.place(&ctx);
-            if !was_idle && !ctx.input(|i| i.focused) {
+            if idle && !was_idle && !ctx.input(|i| i.focused) {
                 let attention = UserAttentionType::Informational;
                 ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(attention));
             }
-        } else {
+        }
+        if !idle {
             ctx.request_repaint_after(FRAME);
         }
         // The hotkey does nothing while something is being chosen.

@@ -8,8 +8,10 @@ pub use windows::*;
 /// Why a press can't be sent right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blocked {
-    /// It would land on Clickwork itself.
+    /// The click would land on Clickwork itself.
     OwnWindow,
+    /// The keys would go to Clickwork itself, because it is in front.
+    OwnFocus,
     /// It would land in a program that runs as administrator, and Clickwork doesn't.
     Admin,
     /// The fixed spot isn't on any screen.

@@ -2,7 +2,7 @@
 
 use super::send;
 use crate::{
-    model::{Device, Setup},
+    model::{Kind, Step},
     platform::Blocked,
 };
 use windows::Win32::{
@@ -34,25 +34,31 @@ impl Default for Target {
 }
 
 impl Target {
-    /// What is in the way of a press by this setup, at this moment.
-    pub fn blocked(&mut self, setup: &Setup) -> Option<Blocked> {
+    /// What is in the way of a press by this step, at this moment.
+    pub fn blocked(&mut self, step: &Step) -> Option<Blocked> {
+        match (step.kind, step.place()) {
+            (Kind::Mouse, Some(spot)) if !on_screen(spot) => Some(Blocked::NoScreen),
+            (Kind::Mouse, spot) => self.check(spot.or_else(send::cursor)),
+            _ => self.check(None),
+        }
+    }
+
+    /// Whether Windows would ignore a release now. `mouse` is where a button is released, if any.
+    pub fn ignores(&mut self, mouse: Option<(i32, i32)>) -> bool {
+        matches!(self.check(mouse), Some(Blocked::Admin | Blocked::Refused))
+    }
+
+    /// Looks at the window in front, and at the one at `mouse`.
+    fn check(&mut self, mouse: Option<(i32, i32)>) -> Option<Blocked> {
         if !input_allowed() {
             return Some(Blocked::Refused);
         }
         let front = unsafe { GetForegroundWindow() };
-        let under = match setup.device {
-            Device::Key => front,
-            Device::Mouse => {
-                let (x, y) = match setup.place() {
-                    Some(spot) if !on_screen(spot) => return Some(Blocked::NoScreen),
-                    Some(spot) => spot,
-                    None => send::cursor()?,
-                };
-                unsafe { WindowFromPoint(POINT { x, y }) }
-            }
-        };
+        let under = mouse.map_or(front, |(x, y)| unsafe { WindowFromPoint(POINT { x, y }) });
         let front = self.program(0, front);
-        verdict(front, self.program(1, under))
+        let blocked = verdict(front, self.program(1, under));
+        let keys = mouse.is_none() && blocked == Some(Blocked::OwnWindow);
+        if keys { Some(Blocked::OwnFocus) } else { blocked }
     }
 
     fn program(&mut self, place: usize, window: HWND) -> Option<Program> {

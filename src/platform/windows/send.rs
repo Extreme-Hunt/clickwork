@@ -3,7 +3,7 @@
 use super::{NUM_LOCK, PAUSE, key_is_down, listen, virtual_key};
 use crate::{
     engine::{Command, releases_of},
-    model::{Button, Device, Key, Setup},
+    model::{Button, Input, Key, Step},
 };
 use windows::Win32::{
     Foundation::POINT,
@@ -26,12 +26,20 @@ pub struct Sender {
     visit: Option<Visit>,
     /// What is down because of us.
     down: Vec<Command>,
+    /// Keys and buttons to press and release although the user holds them.
+    shared: Vec<Input>,
 }
 
 impl Sender {
+    /// Steps that go on while the user holds a key may press that key as well.
+    pub fn share(&mut self, inputs: Vec<Input>) {
+        self.shared = inputs;
+    }
+
     /// Sends everything at once, in order. Returns false if Windows took nothing.
     ///
     /// A key or button that the user holds is left alone: it isn't pressed, and never released.
+    /// Except those of `share`.
     pub fn send(&mut self, commands: &[Command]) -> bool {
         let mut down = self.down.clone();
         let mut visit = self.visit;
@@ -49,14 +57,23 @@ impl Sender {
                     }
                 }
                 Command::MouseDown(button) => {
-                    if !is_down(button_key(button)) {
+                    let shared = self.shared.contains(&Input::Button(button));
+                    let in_use = is_down(button_key(button));
+                    if in_use && shared {
+                        inputs.push(mouse(button, false));
+                    }
+                    if !in_use || shared {
                         inputs.extend(visit.map(|v| move_to(v.spot.0, v.spot.1)));
                         inputs.push(mouse(button, true));
                         down.push(*command);
                     }
                 }
                 Command::KeyDown(key) => {
-                    if !listen::user_holds(key) {
+                    let shared = self.shared.contains(&Input::Key(key));
+                    if shared && key_is_down(key) {
+                        inputs.push(keyboard(key, false));
+                    }
+                    if shared || !listen::user_holds(key) {
                         inputs.push(keyboard(key, true));
                         down.push(*command);
                     }
@@ -69,7 +86,10 @@ impl Sender {
                     }
                 }
                 Command::KeyUp(key) => {
-                    if take(&mut down, Command::KeyDown(key)) && !listen::pressed_by_user(key) {
+                    let shared = self.shared.contains(&Input::Key(key));
+                    if take(&mut down, Command::KeyDown(key))
+                        && (shared || !listen::pressed_by_user(key))
+                    {
                         inputs.push(keyboard(key, false));
                     }
                 }
@@ -83,27 +103,33 @@ impl Sender {
         true
     }
 
-    /// Whether the user is holding what this setup presses.
-    pub fn in_use(&self, setup: &Setup) -> bool {
-        match setup.device {
-            Device::Mouse => {
-                let ours = self.down.contains(&Command::MouseDown(setup.button));
-                !ours && is_down(button_key(setup.button))
-            }
-            Device::Key => {
-                let ours = self.down.contains(&Command::KeyDown(setup.combo.key));
-                !ours && listen::user_holds(setup.combo.key)
-            }
+    /// Whether the user is holding what this step presses.
+    pub fn in_use(&self, step: &Step) -> bool {
+        let input = step.input();
+        if self.shared.contains(&input) || self.down.contains(&Command::press(input)) {
+            return false;
+        }
+        match input {
+            Input::Button(button) => is_down(button_key(button)),
+            Input::Key(key) => listen::user_holds(key),
         }
     }
 
-    /// Whether something that we hold was let go by a tap of the user.
-    pub fn lost(&self) -> bool {
-        self.down.iter().any(|command| match *command {
-            Command::MouseDown(button) => !is_down(button_key(button)),
-            Command::KeyDown(key) => !key_is_down(key),
-            _ => false,
+    /// Whether what this step holds was let go by a tap of the user.
+    pub fn lost(&self, step: &Step) -> bool {
+        step.inputs().into_iter().any(|input| {
+            self.down.contains(&Command::press(input))
+                && !self.shared.contains(&input)
+                && match input {
+                    Input::Button(button) => !is_down(button_key(button)),
+                    Input::Key(key) => !key_is_down(key),
+                }
         })
+    }
+
+    /// The fixed spot that is being clicked now.
+    pub fn spot(&self) -> Option<(i32, i32)> {
+        self.visit.map(|visit| visit.spot)
     }
 
     /// Whether something is still down because of us.
@@ -171,6 +197,8 @@ fn button_key(button: Button) -> u16 {
         Button::Left => VK_LBUTTON.0,
         Button::Middle => VK_MBUTTON.0,
         Button::Right => VK_RBUTTON.0,
+        Button::Back => VK_XBUTTON1.0,
+        Button::Forward => VK_XBUTTON2.0,
     }
 }
 
@@ -182,8 +210,15 @@ fn mouse(button: Button, down: bool) -> INPUT {
         (Button::Middle, false) => MOUSEEVENTF_MIDDLEUP,
         (Button::Right, true) => MOUSEEVENTF_RIGHTDOWN,
         (Button::Right, false) => MOUSEEVENTF_RIGHTUP,
+        (Button::Back | Button::Forward, true) => MOUSEEVENTF_XDOWN,
+        (Button::Back | Button::Forward, false) => MOUSEEVENTF_XUP,
     };
-    mouse_input(0, 0, flags)
+    let side = match button {
+        Button::Back => XBUTTON1,
+        Button::Forward => XBUTTON2,
+        _ => 0,
+    };
+    mouse_input(0, 0, flags, side.into())
 }
 
 fn move_to(x: i32, y: i32) -> INPUT {
@@ -194,6 +229,7 @@ fn move_to(x: i32, y: i32) -> INPUT {
         absolute(x - left, width),
         absolute(y - top, height),
         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        0,
     )
 }
 
@@ -203,8 +239,15 @@ fn absolute(position: i32, size: i32) -> i32 {
     ((i64::from(position) * 65536 + size - 1).div_euclid(size)) as i32
 }
 
-fn mouse_input(dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
-    let mi = MOUSEINPUT { dx, dy, dwFlags: flags, dwExtraInfo: TAG, ..Default::default() };
+fn mouse_input(dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS, data: u32) -> INPUT {
+    let mi = MOUSEINPUT {
+        dx,
+        dy,
+        mouseData: data,
+        dwFlags: flags,
+        dwExtraInfo: TAG,
+        ..Default::default()
+    };
     INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }
 }
 

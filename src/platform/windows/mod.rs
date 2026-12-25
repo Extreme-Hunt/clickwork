@@ -7,9 +7,9 @@ mod target;
 
 pub use clock::{Alarm, Clock};
 pub use instance::{Instance, restart_as_admin};
-pub use listen::{Event, Listener, set_running};
+pub use listen::{Event, Listener, run_ended, run_started};
 pub use panel::Panel;
-pub use send::{Sender, TAG};
+pub use send::{Sender, TAG, cursor};
 pub use target::{Target, on_screen};
 
 use crate::model::Key;

@@ -6,7 +6,7 @@
 
 use clickwork::{
     engine::Command::{self, *},
-    model::{Action, Button, Combo, Device, Key, Setup, StopRule},
+    model::{Action, Begin, Button, Combo, Edge, Input, Key, Kind, Setup, Step, StopRule, Trigger},
     platform::{self, Blocked, Event, Listener, Sender, TAG},
     runner::{End, Runner, State},
 };
@@ -228,6 +228,15 @@ fn listen(hotkey: Key) -> (Listener, Receiver<Event>) {
     )
 }
 
+/// A run of one step, until it is stopped.
+fn only(step: Step) -> Setup {
+    Setup { order: vec![step], ..Setup::default() }
+}
+
+fn key_step(key: Key) -> Step {
+    Step { kind: Kind::Key, combo: Combo::plain(key), ..Step::default() }
+}
+
 fn events(receiver: &Receiver<Event>) -> Vec<Event> {
     sleep(ms(100));
     receiver.try_iter().collect()
@@ -362,9 +371,9 @@ fn the_hotkey_toggles_once_and_other_apps_do_not_see_it() {
     press(&[CTRL, F6]);
     assert_eq!(events(&received), [], "Ctrl+F6 belongs to other apps");
     assert_eq!(window.next(4).len(), 4);
-    platform::set_running(true);
+    platform::run_started(vec![]);
     press(&[CTRL, F6]);
-    platform::set_running(false);
+    platform::run_ended();
     assert_eq!(events(&received), [Event::Hotkey], "during a run it always stops");
     assert_eq!(window.next(2).len(), 2);
 
@@ -443,21 +452,21 @@ fn a_run_clicks_on_time_and_puts_the_cursor_back() {
     let runner = Runner::new(&folder("clicks"), || {}).unwrap();
     let controls = runner.controls();
     let before = cursor();
-    let setup = Setup {
+    let step = Step {
         clicks: 2,
         interval_ms: 20,
         fixed_spot: true,
         spot: Some(window.middle),
-        stop: StopRule::Times,
         times: 100,
-        ..Setup::default()
+        ..Step::default()
     };
+    let setup = Setup { stop: StopRule::Rounds, ..only(step) };
     let start = Instant::now();
     controls.start(setup, Duration::ZERO);
     wait_until("the run ends", || controls.status().end.is_some());
     let time = start.elapsed();
     assert_eq!(controls.status().end, Some(End::Finished));
-    assert_eq!(controls.status().count, 100);
+    assert_eq!(controls.status().progress.total, 100);
     assert_eq!(cursor(), before);
     println!("100 double clicks, one per 20 ms: {time:?}");
     assert!((ms(1980)..ms(2100)).contains(&time), "{time:?}");
@@ -475,17 +484,11 @@ fn a_run_clicks_on_time_and_puts_the_cursor_back() {
 fn the_shortest_interval_is_kept_up() {
     let (window, _sender) = Window::open_focused();
     let runner = Runner::new(&folder("fast"), || {}).unwrap();
-    let setup = Setup {
-        device: Device::Key,
-        combo: Combo::plain(F13),
-        interval_ms: 1,
-        stop: StopRule::Time,
-        time_ms: 1000,
-        ..Setup::default()
-    };
+    let step = Step { interval_ms: 1, ..key_step(F13) };
+    let setup = Setup { stop: StopRule::Time, time_ms: 1000, ..only(step) };
     runner.controls().start(setup, Duration::ZERO);
     wait_until("the run ends", || runner.controls().status().end.is_some());
-    let count = runner.controls().status().count;
+    let count = runner.controls().status().progress.total;
     println!("1 ms: {count} presses in a second");
     // Windows takes about half a millisecond for each event, so 1,000 is out of reach.
     assert!(count > 500, "{count}");
@@ -499,12 +502,8 @@ fn stopping_releases_a_held_key() {
     let folder = folder("hold");
     let runner = Runner::new(&folder, || {}).unwrap();
     let controls = runner.controls();
-    let hold = Setup {
-        device: Device::Key,
-        combo: Combo { ctrl: true, ..Combo::plain(F13) },
-        action: Action::Hold,
-        ..Setup::default()
-    };
+    let combo = Combo { ctrl: true, ..Combo::plain(F13) };
+    let hold = only(Step { combo, action: Action::Hold, ..key_step(F13) });
     controls.arm(Some(hold.clone()));
     controls.toggle();
     wait_until("the key is down", || is_down(VK_F13));
@@ -528,7 +527,7 @@ fn a_countdown_can_be_canceled() {
     let (window, _sender) = Window::open_focused();
     let runner = Runner::new(&folder("countdown"), || {}).unwrap();
     let controls = runner.controls();
-    let setup = Setup { device: Device::Key, combo: Combo::plain(F13), ..Setup::default() };
+    let setup = only(key_step(F13));
     controls.start(setup, ms(400));
     sleep(ms(100));
     assert!(matches!(controls.status().state, State::Countdown(_)));
@@ -543,12 +542,7 @@ fn a_countdown_can_be_canceled() {
 fn holding_process() {
     let Ok(folder) = env::var("CLICKWORK_TEST_HOLD") else { return };
     let runner = Runner::new(folder.as_ref(), || {}).unwrap();
-    let hold = Setup {
-        device: Device::Key,
-        combo: Combo::plain(F13),
-        action: Action::Hold,
-        ..Setup::default()
-    };
+    let hold = only(Step { action: Action::Hold, ..key_step(F13) });
     runner.controls().start(hold, Duration::ZERO);
     sleep(ms(20_000));
 }
@@ -588,14 +582,14 @@ fn its_own_window_is_never_clicked() {
     let runner = Runner::new(&folder("own"), || {}).unwrap();
     let controls = runner.controls();
     let spot = Some((600 + SIZE / 2, 300 + SIZE / 2));
-    let setup = Setup { fixed_spot: true, spot, ..Setup::default() };
-    controls.start(setup.clone(), Duration::ZERO);
+    let step = Step { fixed_spot: true, spot, ..Step::default() };
+    controls.start(only(step.clone()), Duration::ZERO);
     sleep(ms(500));
     assert_eq!(controls.status().state, State::Waiting(Blocked::OwnWindow));
-    assert_eq!(controls.status().count, 0);
+    assert_eq!(controls.status().progress.total, 0);
     controls.stop();
     wait_until("it stops", || controls.status().state == State::Idle);
-    controls.start(Setup { spot: Some((-99_999, 5)), ..setup }, Duration::ZERO);
+    controls.start(only(Step { spot: Some((-99_999, 5)), ..step }), Duration::ZERO);
     sleep(ms(200));
     assert_eq!(controls.status().state, State::Waiting(Blocked::NoScreen));
     drop(runner);
@@ -610,12 +604,7 @@ fn a_hold_waits_for_the_user_and_comes_back_after_a_tap() {
     let folder = folder("in-use");
     let runner = Runner::new(&folder, || {}).unwrap();
     let controls = runner.controls();
-    let hold = Setup {
-        device: Device::Key,
-        combo: Combo::plain(F13),
-        action: Action::Hold,
-        ..Setup::default()
-    };
+    let hold = only(Step { action: Action::Hold, ..key_step(F13) });
     user_key(F13, true);
     controls.start(hold, Duration::ZERO);
     wait_until("it waits", || controls.status().state == State::Waiting(Blocked::InUse));
@@ -637,9 +626,9 @@ fn short_presses_and_numpad_keys_are_released_after_a_kill_too() {
     let (_window, mut sender) = Window::open_focused();
     let folder = folder("short");
     let runner = Runner::new(&folder, || {}).unwrap();
-    let setup = Setup { device: Device::Key, combo: Combo::plain(F13), ..Setup::default() };
+    let setup = only(key_step(F13));
     runner.controls().start(setup, Duration::ZERO);
-    wait_until("it runs", || runner.controls().status().count > 1);
+    wait_until("it runs", || runner.controls().status().progress.total > 1);
     assert!(folder.join("held.json").exists(), "short presses are noted as well");
     drop(runner);
     assert!(!folder.join("held.json").exists());
@@ -666,6 +655,125 @@ fn the_hotkey_works_after_a_release_that_was_missed() {
     user_key(F6, true);
     user_key(F6, false);
     assert_eq!(events(&received), [Event::Hotkey]);
+}
+
+/// A run whose triggers are heard, as in the app.
+fn run_with_triggers(name: &str, setup: Setup) -> (Runner, Listener) {
+    let runner = Runner::new(&folder(name), || {}).unwrap();
+    let controls = runner.controls();
+    let listener = Listener::start(F6, {
+        let controls = controls.clone();
+        move |event| match event {
+            Event::Input(input, edge) => controls.input(input, edge),
+            Event::Hotkey => controls.toggle(),
+            _ => {}
+        }
+    })
+    .unwrap();
+    controls.start(setup, Duration::ZERO);
+    wait_until("it runs", || controls.status().state == State::Running);
+    sleep(ms(100));
+    (runner, listener)
+}
+
+/// From the press of `input` until its release.
+fn while_held(input: Input, step: Step) -> Setup {
+    let trigger = |edge| Trigger { edge, input: Some(input), ..Trigger::default() };
+    let step = Step {
+        begin: Begin::Trigger,
+        begin_on: trigger(Edge::Press),
+        until_trigger: true,
+        end_on: trigger(Edge::Release),
+        ..step
+    };
+    Setup { order: vec![], beside: vec![step], ..Setup::default() }
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn a_step_runs_while_the_user_holds_a_key() {
+    const F15: Key = Key::new(0x66);
+    let (window, _sender) = Window::open_focused();
+    let step = Step { interval_ms: 50, ..key_step(F13) };
+    let (runner, _listener) = run_with_triggers("while", while_held(Input::Key(F15), step));
+    window.assert_silent();
+    user_key(F15, true);
+    // A held key repeats itself.
+    user_key(F15, true);
+    sleep(ms(300));
+    let count = runner.controls().status().progress.total;
+    assert!((6..=9).contains(&count), "{count}");
+    user_key(F15, false);
+    sleep(ms(100));
+    assert!(!is_down(VK_F13));
+    window.lines.try_iter().count();
+    window.assert_silent();
+}
+
+/// Fast clicks while holding the left button: the step presses what the user is holding.
+#[test]
+#[ignore = "moves the mouse"]
+fn a_step_can_click_the_button_that_the_user_holds() {
+    let (window, mut sender) = Window::open_focused();
+    let step = Step { interval_ms: 50, ..Step::default() };
+    let setup = while_held(Input::Button(Button::Left), step);
+    let (runner, _listener) = run_with_triggers("turbo", setup);
+    let (x, y) = window.middle;
+    let before = cursor();
+    sender.send(&[MoveTo(x, y)]);
+    sleep(ms(50));
+    user_mouse(MOUSEEVENTF_LEFTDOWN);
+    sleep(ms(300));
+    let state = runner.controls().status().state;
+    user_mouse(MOUSEEVENTF_LEFTUP);
+    sleep(ms(100));
+    let count = runner.controls().status().progress.total;
+    sender.send(&[MoveBack]);
+    assert_eq!(state, State::Running);
+    assert!((6..=9).contains(&count), "{count}");
+    assert!(!is_down(VK_LBUTTON));
+    let lines: Vec<String> = window.lines.try_iter().collect();
+    let downs = lines.iter().filter(|line| line.starts_with("down left")).count();
+    assert_eq!(downs as u64, count + 1, "each one arrives, and the user's own: {lines:?}");
+    assert!(cursor().0.abs_diff(before.0) < 50, "the mouse is back");
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn steps_in_order_can_be_paused_and_wait_for_the_user() {
+    let (window, _sender) = Window::open_focused();
+    let trigger = Trigger { input: Some(Input::Key(Key::new(0x66))), ..Trigger::default() };
+    let wait = Step {
+        id: 2,
+        kind: Kind::Wait,
+        end: clickwork::model::End::Trigger,
+        end_on: trigger,
+        ..Step::default()
+    };
+    let hold = Step {
+        id: 3,
+        action: Action::Hold,
+        end: clickwork::model::End::Time,
+        time_ms: 400,
+        ..key_step(F13)
+    };
+    let setup = Setup { order: vec![wait, hold], stop: StopRule::Rounds, ..Setup::default() };
+    let (runner, _listener) = run_with_triggers("wait", setup);
+    let controls = runner.controls();
+    window.assert_silent();
+    assert_eq!(controls.status().progress.step, Some(2));
+    user_key(Key::new(0x66), true);
+    user_key(Key::new(0x66), false);
+    wait_until("the hold starts", || is_down(VK_F13));
+    controls.pause(true);
+    wait_until("it is released", || !is_down(VK_F13));
+    assert_eq!(controls.status().state, State::Paused);
+    sleep(ms(500));
+    assert_eq!(controls.status().state, State::Paused, "the hold has time left");
+    controls.pause(false);
+    wait_until("the hold goes on", || is_down(VK_F13));
+    wait_until("the run ends", || controls.status().end == Some(End::Finished));
+    assert!(!is_down(VK_F13));
 }
 
 /// The app itself, from its settings file to its exit.
@@ -711,7 +819,10 @@ fn the_app_starts_with_the_hotkey_and_closes_cleanly() {
     }
     assert!(first.wait().unwrap().success());
     let (saved, notice) = clickwork::store::load(&folder);
-    assert_eq!((saved.setup.spot, saved.setup.interval_ms, notice), (Some((x, y)), 20, None));
+    assert_eq!(
+        (saved.setup.order[0].spot, saved.setup.order[0].interval_ms, notice),
+        (Some((x, y)), 20, None)
+    );
 }
 
 /// Starting, clicking the panel and stopping all leave the keyboard with the app in front.
