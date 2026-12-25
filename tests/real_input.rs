@@ -537,18 +537,23 @@ fn a_run_clicks_on_time_and_puts_the_cursor_back() {
 
 #[test]
 #[ignore = "presses keys"]
-fn the_shortest_interval_is_kept_up() {
+fn short_intervals_are_kept_up() {
     let (window, _sender) = Window::open_focused();
     let runner = Runner::new(&folder("fast"), || {}).unwrap();
-    let step = Step { interval_ms: 1, ..key_step(F13) };
-    let setup = Setup { stop: StopRule::Time, time_ms: 1000, ..only(step) };
-    runner.controls().start(setup, Duration::ZERO);
-    wait_until("the run ends", || runner.controls().status().end.is_some());
-    let count = runner.controls().status().progress.total;
-    println!("1 ms: {count} presses in a second");
-    // Windows takes about half a millisecond for each event, so 1,000 is out of reach.
-    assert!(count > 500, "{count}");
-    assert_eq!(window.next(2 * count as usize).len(), 2 * count as usize);
+    // Windows takes a while for each press and release, so 1,000 is out of reach at 1 ms.
+    for (interval_ms, least) in [(1, 600), (2, 470), (3, 320)] {
+        let step = Step { interval_ms, ..key_step(F13) };
+        let setup = Setup { stop: StopRule::Time, time_ms: 1000, ..only(step) };
+        runner.controls().start(setup, Duration::ZERO);
+        wait_until("the run ends", || {
+            let status = runner.controls().status();
+            status.end.is_some() && status.progress.total > 0
+        });
+        let count = runner.controls().status().progress.total;
+        println!("{interval_ms} ms: {count} presses in a second");
+        assert!(count > least, "{interval_ms} ms: {count}");
+        assert_eq!(window.next(2 * count as usize).len(), 2 * count as usize);
+    }
 }
 
 #[test]

@@ -24,7 +24,7 @@ For Windows 10 and 11. Download `clickwork.exe` from the [newest release](https:
 - It never clicks or types in its own window, and never releases a key that you are holding. If you hold the same key or button yourself, it waits until you let go. The exception is a step that is triggered by the key or button it presses, such as fast clicks while you hold the left button.
 - A key that two steps hold is released when neither needs it. Clicks at a fixed spot wait for each other.
 - **Programs that run as administrator** ignore input from normal programs, and F6 doesn't work while one is in front. Clickwork then pauses and offers to restart as administrator.
-- **Speed:** 1 ms is the shortest interval. Windows itself needs about half a millisecond for each press and release, so expect roughly 700 to 900 per second at most.
+- **Speed:** 1 ms is the shortest interval. Windows itself needs about half a millisecond for each press and release, so expect roughly 700 to 900 per second at most. Intervals of 1 and 2 ms keep up to half a processor core busy.
 - Programs can see that the input comes from software. Clickwork doesn't hide that. Many online games forbid it.
 - **Setups:** Clickwork always opens with what you had, saved or not. Changes that you didn't save wait until you open that setup again. An imported setup never starts by itself.
 - **Settings** and setups are in `%APPDATA%\Clickwork`. Put an empty file called `portable` (or `portable.txt`) beside the exe to keep them there instead.
