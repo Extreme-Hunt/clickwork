@@ -38,11 +38,20 @@ pub fn choices<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T,
     let colors = palette(ui);
     let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     ui.painter().rect_filled(area, 9, colors.track);
-    let width = area.width() / options.len() as f32;
-    for (i, (value, name)) in options.iter().enumerate() {
-        let left = area.left() + width * i as f32;
+    // All the same width, unless one of them needs more.
+    let even = area.width() / options.len() as f32;
+    let needs = options.iter().map(|(_, name)| {
+        ui.painter().layout_no_wrap((*name).into(), bold(16.0), colors.text).size().x + 16.0
+    });
+    let needs: Vec<f32> = needs.collect();
+    let spare = (area.width() - needs.iter().sum::<f32>()) / options.len() as f32;
+    let uneven = needs.iter().any(|need| *need > even) && spare > 0.0;
+    let mut left = area.left();
+    for ((value, name), need) in options.iter().zip(needs) {
+        let width = if uneven { need + spare } else { even };
         let cell = Rect::from_min_size(pos2(left, area.top()), vec2(width, ROW)).shrink(3.0);
         let response = ui.interact(cell, ui.scope_id().with(name), Sense::click());
+        left += width;
         let selected = *current == *value;
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, *name));
         if response.clicked() {

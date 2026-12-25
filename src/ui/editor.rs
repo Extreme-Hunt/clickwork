@@ -319,10 +319,10 @@ impl View {
         if beside {
             row(ui, "When", |ui| {
                 let sources = [
-                    (Source::Me, "I press"),
-                    (Source::Sequence, "Steps press"),
-                    (Source::StepStart, "Step starts"),
-                    (Source::StepEnd, "Step ends"),
+                    (Source::Me, "By me"),
+                    (Source::Sequence, "By steps"),
+                    (Source::StepStart, "Step start"),
+                    (Source::StepEnd, "Step end"),
                 ];
                 choices(ui, &mut trigger.source, &sources);
             });

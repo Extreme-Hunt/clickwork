@@ -340,7 +340,7 @@ fn a_trigger_is_chosen_and_explained() {
     click(&mut harness, "Back");
     let input = setup(&harness).beside[0].begin_on.input;
     assert_eq!(input, Some(Input::Button(Button::Back)));
-    click(&mut harness, "Step ends");
+    click(&mut harness, "Step end");
     harness.get_by_label("Choose a step first.");
     assert_eq!(setup(&harness).beside[0].begin_on.source, Source::StepEnd);
 }
