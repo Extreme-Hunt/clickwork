@@ -1,6 +1,6 @@
 # Status
 
-Stage 3, setups, updates and the first release, is built and waits for a try-out: [plan](plans/2026-12-25-stage-3.md) on branch `stage-3`.
+Stage 3, setups, updates and the first release, is built and merged, but not published: [plan](plans/2026-12-25-stage-3.md). Publishing waits for the owner.
 Stage 2, steps, is done: [plan](plans/2026-12-25-stage-2.md).
 Stage 1, the simple window, is done: [plan](plans/2026-12-25-stage-1.md).
 Design: [Clickwork](plans/2026-12-24-design.md).
