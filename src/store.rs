@@ -23,6 +23,8 @@ pub struct Settings {
     pub countdown: u32,
     /// Where the window was, in points.
     pub window: Option<(f32, f32)>,
+    /// Where the panel was that shows a run.
+    pub panel: Option<(f32, f32)>,
 }
 
 impl Default for Settings {
@@ -33,6 +35,7 @@ impl Default for Settings {
             hotkey: Key::new(0x40),
             countdown: 3,
             window: None,
+            panel: None,
         }
     }
 }

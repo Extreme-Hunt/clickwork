@@ -15,7 +15,9 @@ use crate::{
 use eframe::egui::{Align, Frame, Layout, Margin, ScrollArea, Ui};
 
 pub const WIDTH: f32 = 440.0;
+pub const PANEL_WIDTH: f32 = 400.0;
 const MARGIN: i8 = 20;
+const PANEL_MARGIN: i8 = 14;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -51,6 +53,8 @@ pub struct View {
     pub notice: Option<String>,
     /// How high the window has to be to show everything.
     pub height: f32,
+    /// The same for the small panel during a run.
+    pub panel_height: f32,
     hotkey_refused: bool,
     fields: Fields,
 }
@@ -73,6 +77,7 @@ impl View {
             choosing: None,
             notice: None,
             height: 0.0,
+            panel_height: 0.0,
             hotkey_refused: false,
             fields,
         }
@@ -108,9 +113,10 @@ impl View {
             self.height = output.content_size.y;
         } else {
             ui.painter().rect_filled(area, 0, theme::RUNNING);
-            Frame::new().inner_margin(Margin::same(MARGIN)).show(ui, |ui| {
+            let output = Frame::new().inner_margin(Margin::same(PANEL_MARGIN)).show(ui, |ui| {
                 self.show_running(ui, &mut acts);
             });
+            self.panel_height = output.response.rect.height();
         }
         acts
     }

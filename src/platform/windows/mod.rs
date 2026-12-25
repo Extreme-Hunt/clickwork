@@ -1,12 +1,14 @@
 mod clock;
 mod instance;
 mod listen;
+mod panel;
 mod send;
 mod target;
 
 pub use clock::{Alarm, Clock};
 pub use instance::{Instance, restart_as_admin};
 pub use listen::{Event, Listener, set_running};
+pub use panel::Panel;
 pub use send::{Sender, TAG};
 pub use target::{Target, on_screen};
 

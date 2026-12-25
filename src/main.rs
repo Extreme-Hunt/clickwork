@@ -2,12 +2,14 @@
 
 use clickwork::{
     model::Setup,
-    platform::{self, Event, Instance, Listener},
+    platform::{self, Event, Instance, Listener, Panel},
     runner::{Controls, Runner, State},
     store::{self, Notice, Saver, Settings},
-    ui::{Act, Choosing, View, WIDTH, theme},
+    ui::{Act, Choosing, PANEL_WIDTH, View, WIDTH, theme},
 };
-use eframe::egui::{self, Context, Ui, UserAttentionType, ViewportBuilder, ViewportCommand, vec2};
+use eframe::egui::{
+    self, Context, Ui, UserAttentionType, ViewportBuilder, ViewportCommand, WindowLevel, vec2,
+};
 use std::{
     io,
     sync::mpsc::{self, Receiver},
@@ -19,9 +21,7 @@ const FRAME: Duration = Duration::from_millis(100);
 
 fn main() -> eframe::Result {
     platform::init();
-    // A copy for testing runs beside the usual one.
-    let test = std::env::var_os("CLICKWORK_DIR").is_some();
-    let name = if test { "Clickwork test" } else { "Clickwork" };
+    let name = &title();
     let Some(instance) = Instance::claim(name) else { return Ok(()) };
     let icon = include_bytes!("../assets/icon/linux/256x256/clickwork.png");
     let viewport = ViewportBuilder::default()
@@ -56,6 +56,12 @@ fn main() -> eframe::Result {
     )
 }
 
+/// A copy for testing runs beside the usual one.
+fn title() -> String {
+    let test = std::env::var_os("CLICKWORK_DIR").is_some();
+    if test { "Clickwork test" } else { "Clickwork" }.into()
+}
+
 struct App {
     view: View,
     controls: Controls,
@@ -66,6 +72,8 @@ struct App {
     armed: Option<Setup>,
     height: f32,
     placed: bool,
+    panel: Option<Panel>,
+    closing: Option<Panel>,
     // Closed in this order: first everything is released, then the settings are written.
     _runner: Runner,
     saver: Saver,
@@ -138,6 +146,8 @@ impl App {
             armed: None,
             height: 0.0,
             placed: false,
+            panel: None,
+            closing: None,
             _runner: runner,
             saver,
             _instance: instance,
@@ -206,6 +216,46 @@ impl App {
         }
     }
 
+    /// Turns the window into the small panel and back.
+    fn show_panel(&mut self, ctx: &Context, running: bool) {
+        let height = self.view.panel_height.round();
+        if running {
+            if self.panel.is_none() {
+                self.panel = Panel::open(&title());
+                ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
+                ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
+                if let Some((x, y)) = self.view.settings.panel {
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x, y)));
+                }
+                self.height = 0.0;
+            } else if let Some(outer) = ctx.input(|input| input.viewport().outer_rect)
+                && self.height > 0.0
+            {
+                self.view.settings.panel = Some((outer.left().round(), outer.top().round()));
+            }
+            if let Some(panel) = &self.panel {
+                panel.keep();
+            }
+            if height > 0.0 && height != self.height {
+                self.height = height;
+                let size = vec2(PANEL_WIDTH, height);
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            }
+        } else if let Some(panel) = self.panel.take() {
+            ctx.send_viewport_cmd(ViewportCommand::Decorations(true));
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
+            if let Some((x, y)) = self.view.settings.window {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x, y)));
+            }
+            self.height = 0.0;
+            // After the commands above have been carried out.
+            self.closing = Some(panel);
+            ctx.request_repaint();
+        } else if let Some(panel) = self.closing.take() {
+            panel.close();
+        }
+    }
+
     /// Makes the window as high as what it shows, and brings it back from a missing screen.
     fn place(&mut self, ctx: &Context) {
         let (screen, outer, scale) = ctx.input(|input| {
@@ -243,9 +293,13 @@ impl eframe::App for App {
         if self.view.choosing.is_some() && (!idle || choosing_key && !ctx.input(|i| i.focused)) {
             self.cancel_choosing();
         }
+        if !idle && ui.interact(ui.max_rect(), ui.scope_id(), egui::Sense::drag()).drag_started() {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
         for act in self.view.show(ui) {
             self.act(act, &ctx);
         }
+        self.show_panel(&ctx, !idle);
         if idle {
             self.place(&ctx);
             if !was_idle && !ctx.input(|i| i.focused) {

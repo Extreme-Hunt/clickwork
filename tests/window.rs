@@ -164,7 +164,7 @@ fn a_run_can_always_be_stopped_and_says_what_is_in_the_way() {
     let mut harness = open();
     let states = [
         (State::Running, "Clicking", "Stop (F6)"),
-        (State::Countdown(Instant::now() + Duration::from_secs(9)), "Starts in", "Cancel (F6)"),
+        (State::Countdown(Instant::now() + Duration::from_secs(9)), "Starts in 9", "Cancel (F6)"),
         (State::Waiting(Blocked::OwnWindow), "Paused", "Stop (F6)"),
         (State::Waiting(Blocked::Admin), "Restart as administrator", "Stop (F6)"),
         (State::Waiting(Blocked::NoScreen), "Paused", "Stop (F6)"),

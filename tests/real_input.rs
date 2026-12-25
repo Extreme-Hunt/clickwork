@@ -713,3 +713,57 @@ fn the_app_starts_with_the_hotkey_and_closes_cleanly() {
     let (saved, notice) = clickwork::store::load(&folder);
     assert_eq!((saved.setup.spot, saved.setup.interval_ms, notice), (Some((x, y)), 20, None));
 }
+
+/// Starting, clicking the panel and stopping all leave the keyboard with the app in front.
+#[test]
+#[ignore = "moves the mouse"]
+fn the_running_panel_never_takes_the_focus() {
+    const F14: Key = Key::new(0x65);
+    let (window, mut sender) = Window::open_focused();
+    let folder = folder("panel");
+    let settings = r#"{"version":1,"hotkey":{"scan":101,"extended":false},"window":[900,60],
+        "panel":[700,400],"setup":{"device":"Key","interval_ms":50,"combo":{"ctrl":false,
+        "shift":false,"alt":false,"win":false,"key":{"scan":100,"extended":false}}}}"#;
+    fs::write(folder.join("settings.json"), settings).unwrap();
+    let mut app = Process::new(env!("CARGO_BIN_EXE_clickwork"));
+    let mut app = app.env("CLICKWORK_DIR", &folder).spawn().unwrap();
+    let find = || unsafe { FindWindowW(None, w!("Clickwork test")) };
+    wait_until("the app opens", || find().is_ok());
+    sleep(ms(1200));
+    window.focus(&mut sender);
+    let front = unsafe { GetForegroundWindow() };
+    let panel = find().unwrap();
+    assert_ne!(front, panel);
+    let area = || {
+        let mut area = RECT::default();
+        unsafe { GetWindowRect(panel, &mut area) }.unwrap();
+        area
+    };
+    let normal = area();
+
+    user_key(F14, true);
+    user_key(F14, false);
+    sleep(ms(600));
+    assert_eq!(unsafe { GetForegroundWindow() }, front, "starting took the focus");
+    let small = area();
+    println!("window {normal:?}, panel {small:?}");
+    assert!(small.bottom - small.top < 200, "{small:?}");
+    assert!(window.next(4).len() == 4, "the keys arrive");
+
+    // The Stop button is on the right.
+    let (x, y) = (small.right - 50, small.top + 50);
+    sender.send(&[MoveTo(x, y), MouseDown(Button::Left)]);
+    sleep(ms(80));
+    sender.send(&[MouseUp(Button::Left), MoveBack]);
+    sleep(ms(800));
+    let stopped = area();
+    let after = unsafe { GetForegroundWindow() };
+    window.lines.try_iter().count();
+    window.assert_silent();
+    app.kill().unwrap();
+    app.wait().unwrap();
+    assert_eq!(after, front, "clicking Stop took the focus");
+    // Only higher, because it says how the run ended.
+    let place = |area: RECT| (area.left, area.top, area.right);
+    assert_eq!(place(stopped), place(normal), "the window came back as it was");
+}

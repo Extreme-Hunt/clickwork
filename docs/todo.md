@@ -1,16 +1,8 @@
 # Status
 
-Stage 1, the simple window, is built and waits for a try-out: [plan](plans/2026-12-25-stage-1.md) on branch `stage-1`.
+Working on stage 2, steps: [plan](plans/2026-12-25-stage-2.md) on branch `stage-2`.
+Stage 1, the simple window, is done: [plan](plans/2026-12-25-stage-1.md).
 Design: [Clickwork](plans/2026-12-24-design.md).
-
-- [x] 1. Project and model
-- [x] 2. Engine
-- [x] 3. Sending input
-- [x] 4. Hotkey and listening
-- [x] 5. Runner and safe stopping
-- [x] 6. Saved state
-- [x] 7. The window
-- [x] 8. Administrator apps and finish
 
 ## Review of stage 1
 

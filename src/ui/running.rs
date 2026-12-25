@@ -12,8 +12,8 @@ use crate::{
     runner::State,
 };
 use eframe::egui::{
-    Align, Align2, Color32, Label, Layout, Response, RichText, Sense, Stroke, StrokeKind, Ui,
-    WidgetInfo, accesskit::Role, vec2,
+    Align, Color32, Label, Layout, Response, RichText, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    accesskit::Role, vec2,
 };
 use std::time::Instant;
 
@@ -32,55 +32,56 @@ impl View {
             (_, true) => "Clicking",
             (_, false) => "Pressing",
         };
-        ui.with_layout(Layout::top_down(Align::Center), |ui| {
-            ui.visuals_mut().override_text_color = Some(ON_ACTION);
-            ui.add_space(8.0);
-            let (area, _) = ui.allocate_exact_size(vec2(150.0, 100.0), Sense::hover());
-            key_cap(ui, area, Color32::WHITE, INK, 8.0, 14);
-            fit_text(ui, area.translate(vec2(0.0, -4.0)), &cap, 32.0, INK);
-            ui.add_space(8.0);
-            let title = |ui: &mut Ui, text: &str| {
-                ui.label(RichText::new(text).font(bold(24.0)));
-            };
-            match self.status.state {
+        ui.visuals_mut().override_text_color = Some(ON_ACTION);
+        ui.horizontal(|ui| {
+            let (area, _) = ui.allocate_exact_size(vec2(76.0, 60.0), Sense::hover());
+            key_cap(ui, area, Color32::WHITE, INK, 6.0, 10);
+            fit_text(ui, area.translate(vec2(0.0, -3.0)), &cap, 22.0, INK);
+            ui.add_space(4.0);
+            let (title, line) = match self.status.state {
                 State::Countdown(start) => {
-                    title(ui, "Starts in");
                     let left = start.saturating_duration_since(Instant::now()).as_secs_f32();
-                    big(ui, &format!("{}", left.ceil().max(1.0)));
+                    (format!("Starts in {}", left.ceil().max(1.0)), format!("{verb} {cap}"))
                 }
-                State::Waiting(blocked) => {
-                    title(ui, "Paused");
-                    ui.add_space(4.0);
-                    wrapped(ui, reason(blocked, is_mouse));
-                    if blocked == Blocked::Admin {
-                        ui.add_space(8.0);
-                        if light_button(ui, "Restart as administrator", 44.0, 18.0).clicked() {
-                            acts.push(Act::RestartAsAdmin);
-                        }
-                    }
+                State::Waiting(_) => {
+                    ("Paused".into(), format!("{} times", grouped(self.status.count)))
+                }
+                State::Running | State::Idle if setup.action == Action::Hold => {
+                    (verb.into(), String::new())
                 }
                 State::Running | State::Idle => {
-                    title(ui, verb);
-                    if setup.action == Action::Repeat {
-                        big(ui, &grouped(self.status.count));
-                        ui.label(match setup.stop {
-                            StopRule::Times => format!("of {}", grouped(setup.times.into())),
-                            _ if self.status.count == 1 => "time".into(),
-                            _ => "times".into(),
-                        });
-                    }
+                    let of = match setup.stop {
+                        StopRule::Times => format!("of {} times", grouped(setup.times.into())),
+                        _ => "times".into(),
+                    };
+                    (verb.into(), format!("{} {of}", grouped(self.status.count)))
                 }
-            }
-            ui.add_space(16.0);
-            let stop = match self.status.state {
-                State::Countdown(_) => "Cancel",
-                _ => "Stop",
             };
-            let name = format!("{stop} ({})", self.hotkey());
-            if light_button(ui, &name, 60.0, 22.0).clicked() {
-                acts.push(Act::Stop);
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let stop = match self.status.state {
+                    State::Countdown(_) => "Cancel",
+                    _ => "Stop",
+                };
+                let name = format!("{stop} ({})", self.hotkey());
+                if light_button(ui, &name, 48.0).clicked() {
+                    acts.push(Act::Stop);
+                }
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(title).font(bold(20.0)));
+                    ui.label(line);
+                });
+            });
         });
+        if let State::Waiting(blocked) = self.status.state {
+            ui.add(Label::new(reason(blocked, is_mouse)).wrap());
+            if blocked == Blocked::Admin
+                && light_button(ui, "Restart as administrator", 40.0).clicked()
+            {
+                acts.push(Act::RestartAsAdmin);
+            }
+        }
     }
 }
 
@@ -101,24 +102,17 @@ fn reason(blocked: Blocked, is_mouse: bool) -> &'static str {
     }
 }
 
-fn big(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(bold(64.0)));
-}
-
-fn wrapped(ui: &mut Ui, text: &str) {
-    ui.add(Label::new(RichText::new(text).size(18.0)).wrap().halign(Align::Center));
-}
-
 /// A white button on the running color.
-fn light_button(ui: &mut Ui, name: &str, height: f32, size: f32) -> Response {
-    let width = ui.available_width().min(280.0);
-    let (area, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+fn light_button(ui: &mut Ui, name: &str, height: f32) -> Response {
+    let text = ui.painter().layout_no_wrap(name.into(), bold(17.0), INK);
+    let size = vec2(text.size().x + 28.0, height);
+    let (area, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-    ui.painter().rect_filled(area, 10, Color32::WHITE);
+    ui.painter().rect_filled(area, 9, Color32::WHITE);
     if response.hovered() || response.has_focus() {
         let edge = Stroke::new(3.0, INK);
-        ui.painter().rect_stroke(area.shrink(4.0), 7, edge, StrokeKind::Inside);
+        ui.painter().rect_stroke(area.shrink(3.0), 7, edge, StrokeKind::Inside);
     }
-    ui.painter().text(area.center(), Align2::CENTER_CENTER, name, bold(size), INK);
+    ui.painter().galley(area.center() - text.size() / 2.0, text, INK);
     response
 }
