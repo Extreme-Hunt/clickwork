@@ -1,7 +1,7 @@
 # Status
 
-The interface is reviewed, changed and merged: [plan](plans/2026-12-25-ui-review.md). Still to do for it: the tests with real input,
-and choosing a key with the keyboard in the real app.
+The interface is reviewed, changed and merged: [plan](plans/2026-12-25-ui-review.md).
+The tests with real input after it found that an interval of 2 ms gave 375 presses per second. Now it gives 498.
 Fixes after a review of everything are done and merged: [plan](plans/2026-12-25-review-fixes.md).
 Stage 3, setups, updates and the first release, is built and merged, but not published: [plan](plans/2026-12-25-stage-3.md). Publishing waits for the owner.
 Stage 2, steps, is done: [plan](plans/2026-12-25-stage-2.md).
@@ -25,7 +25,7 @@ Known and left for later:
 - Disconnecting Remote Desktop doesn't stop a run, but pauses it.
 - AltGr combinations are sent as Alt.
 - Screen readers don't hear the line under Start, nor which key is being pressed during a run.
-- The rate beside "Every 1 ms" says 1,000 per second. About 750 is what Windows manages.
+- The rate beside "Every 1 ms" says 1,000 per second. About 850 is what Windows manages.
 - Not tried: several screens, locking and sleep on a real PC, a run of more than a minute.
 
 ## Review of stage 2

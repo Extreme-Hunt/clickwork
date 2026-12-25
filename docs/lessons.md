@@ -22,3 +22,5 @@
 - Look at the window at the height of a laptop, with many steps, and with the longest messages. A window that fits its content
   hides that the content doesn't fit the screen.
 - In a chain of commands, `a && b; c` runs c even if the check a says no. Scripts that send input wait for a quiet PC themselves.
+- High-resolution timers of Windows go off every half a millisecond, and always late: a wait of 1 ms takes 1.5. Measure the
+  intervals between the shortest and the usual one as well, because the shortest was fine and 2 ms wasn't.
