@@ -55,10 +55,6 @@ fn window_process() {
     let (x, y) = place.split_once(',').unwrap();
     platform::init();
     unsafe {
-        if let Some(layout) = env::var("CLICKWORK_TEST_LAYOUT").ok().and_then(|l| l.parse().ok()) {
-            let layout: usize = layout;
-            ActivateKeyboardLayout(HKL(layout as _), Default::default()).unwrap();
-        }
         let window = open_window(x.parse().unwrap(), y.parse().unwrap());
         println!("\n@ready {}", GetDpiForWindow(window));
         pump(|| false);
@@ -288,6 +284,19 @@ impl Layout {
             let count = GetKeyboardLayoutList(Some(&mut before)) as usize;
             let layout = LoadKeyboardLayoutW(w!("0000040C"), KLF_NOTELLSHELL).unwrap();
             Self { layout, is_new: !before[..count].contains(&layout) }
+        }
+    }
+}
+
+impl Layout {
+    /// In the window in front, and only there. An app gets back the usual one with the focus.
+    fn use_in_front(&self) {
+        unsafe {
+            let front = GetForegroundWindow();
+            let layout = LPARAM(self.layout.0 as isize);
+            PostMessageW(Some(front), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), layout).unwrap();
+            let thread = GetWindowThreadProcessId(front, None);
+            wait_until("it has the layout", || GetKeyboardLayout(thread) == self.layout);
         }
     }
 }
@@ -981,18 +990,23 @@ fn the_running_panel_never_takes_the_focus() {
 fn a_key_is_held_in_an_app_with_another_keyboard_layout() {
     let key = Key::new(0x10);
     let french = Layout::french();
-    // Only this test uses it, and the tests run one by one.
-    unsafe { env::set_var("CLICKWORK_TEST_LAYOUT", (french.layout.0 as usize).to_string()) };
     let (window, _sender) = Window::open_focused();
-    unsafe { env::remove_var("CLICKWORK_TEST_LAYOUT") };
-    let hold = Step { action: Action::Hold, ..key_step(key) };
-    let (runner, _listener) = run_with_triggers("layout", only(hold));
+    let hold = only(Step { action: Action::Hold, ..key_step(key) });
+    let (runner, _listener) = run_with_triggers("layout", hold.clone());
+    runner.controls().stop();
+    assert_eq!(window.next(2), ["keydown 0x10 0 true", "keyup 0x10 0 true"]);
+    // Only now, because a new thread gets the layout that is in use.
+    french.use_in_front();
+    // Windows lets go of Ctrl when it changes the layout.
+    sleep(ms(100));
+    window.lines.try_iter().for_each(drop);
+    runner.controls().start(hold, Duration::ZERO);
     assert_eq!(window.next(1), ["keydown 0x10 0 true"]);
     window.assert_silent();
     // A tap of the user is noticed, so its state is really known.
     user_key(key, true);
     user_key(key, false);
-    assert_eq!(window.next(3).last().map(String::as_str), Some("keydown 0x10 0 true"));
+    assert_eq!(window.next(4).last().map(String::as_str), Some("keydown 0x10 0 true"));
     runner.controls().stop();
     assert_eq!(window.next(1), ["keyup 0x10 0 true"]);
 }
