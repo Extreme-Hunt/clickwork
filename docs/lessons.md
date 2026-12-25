@@ -10,3 +10,8 @@
   or keys such as F13.
 - `rustup show` may not install the toolchain of `rust-toolchain.toml`. `rustup toolchain install` does.
 - The newest minisign makes post-quantum keys. Check that the library that verifies them knows them.
+- Windows keeps "is this key down?" under the keyboard layout of the app in front. A thread keeps the layout it began with, so
+  a test needs a thread that is older than the switch.
+- Code that catches panics also catches the assertions of a test inside it. Check afterwards that nothing crashed.
+- After writing a test, take the fix out and see it fail. Two new tests here passed without the fix.
+- A longer message can make the window wider than it is. The width tests have to show every message.

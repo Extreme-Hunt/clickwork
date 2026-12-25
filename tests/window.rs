@@ -124,15 +124,13 @@ fn a_wrong_number_is_explained_and_cannot_start() {
     let mut harness = open();
     for wrong in ["", "0", "abc", "5000000000"] {
         type_into(&mut harness, "Every, in milliseconds", wrong);
-        harness.get_by_label("Enter a whole number of ms, from 1 to 4,294,967,295.");
+        harness.get_by_label("A whole number from 1 to 4,294,967,295.");
         assert!(harness.state().view.ready().is_none(), "{wrong:?}");
         click(&mut harness, "Start");
         assert_eq!(harness.state().acts, []);
     }
     type_into(&mut harness, "Every, in milliseconds", "1");
-    assert!(
-        harness.query_by_label("Enter a whole number of ms, from 1 to 4,294,967,295.").is_none()
-    );
+    assert!(harness.query_by_label("A whole number from 1 to 4,294,967,295.").is_none());
     assert!(harness.state().view.ready().is_some());
 }
 
@@ -251,6 +249,22 @@ fn nothing_is_wider_than_the_window() {
             };
             let setup = Setup { order: vec![step], stop, time_ms: u32::MAX, ..Setup::default() };
             let harness = open_with(Settings { setup, ..Settings::default() });
+            assert_everything_fits(&harness, WIDTH);
+        }
+    }
+}
+
+#[test]
+fn explanations_are_not_wider_than_the_window_either() {
+    let nothing =
+        Step { interval_ms: 0, press_ms: 0, times: 0, fixed_spot: true, ..Step::default() };
+    for kind in [Kind::Mouse, Kind::Key] {
+        for stop in [StopRule::Rounds, StopRule::Time] {
+            let step = Step { kind, combo: Combo::plain(Key::new(0x40)), ..nothing.clone() };
+            let setup = Setup { order: vec![step], stop, time_ms: 0, ..Setup::default() };
+            let mut harness = open_with(Settings { setup, ..Settings::default() });
+            harness.state_mut().view.explain_hotkey();
+            harness.run_steps(3);
             assert_everything_fits(&harness, WIDTH);
         }
     }

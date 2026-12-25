@@ -24,6 +24,8 @@ pub struct Fake {
     refuses: Cell<bool>,
     ignores: Cell<bool>,
     blocked: Cell<Option<Blocked>>,
+    /// The same for the steps that press this, and whether it is only for a moment.
+    blocked_step: Cell<Option<(Input, Blocked, bool)>>,
     pub waits: Cell<u32>,
 }
 
@@ -42,6 +44,7 @@ impl Default for Fake {
             refuses: Cell::default(),
             ignores: Cell::default(),
             blocked: Cell::default(),
+            blocked_step: Cell::default(),
             waits: Cell::default(),
         }
     }
@@ -94,6 +97,10 @@ impl Fake {
 
     pub fn block(&self, blocked: Option<Blocked>) {
         self.blocked.set(blocked);
+    }
+
+    pub fn block_step(&self, input: Input, blocked: Blocked, once: bool) {
+        self.blocked_step.set(Some((input, blocked, once)));
     }
 
     pub fn is_held(&self, input: Input) -> bool {
@@ -166,7 +173,13 @@ impl System for Fake {
         Some(self.cursor.get())
     }
 
-    fn blocked(&mut self, _: &Step) -> Option<Blocked> {
+    fn blocked(&mut self, step: &Step) -> Option<Blocked> {
+        if let Some((input, blocked, once)) = self.blocked_step.get()
+            && input == step.input()
+        {
+            self.blocked_step.set(self.blocked_step.get().filter(|_| !once));
+            return Some(blocked);
+        }
         self.blocked.get()
     }
 

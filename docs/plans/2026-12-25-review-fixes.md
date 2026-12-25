@@ -23,9 +23,10 @@ the full round. Branch: `review-fixes`. Nothing is published.
 
 ## Order
 
-- [ ] System, sender, runner and engine, with tests
-- [ ] Listener, log, layouts, integrity levels, restart as administrator
-- [ ] Settings: saving, `portable.txt`, settings of a newer version
-- [ ] Window: place, messages, choices, spot fields, undo, names, fonts
-- [ ] Tests for what the review could break unnoticed
-- [ ] README, CHANGELOG, real-input tests, pictures, an independent review
+- [x] System, sender, runner and engine, with tests
+- [x] Listener, log, layouts, integrity levels, restart as administrator
+- [x] Settings: saving, `portable.txt`, settings of a newer version
+- [x] Window: place, messages, choices, spot fields, undo, names, fonts
+- [x] Tests for what the review could break unnoticed
+- [x] README, CHANGELOG, real-input tests, pictures
+- [ ] An independent review

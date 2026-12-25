@@ -49,6 +49,8 @@ fn go(worker: &mut Worker<Fake>, controls: &Controls, setup: Setup) {
     controls.start(setup, Duration::ZERO);
     lock(&controls.0.order).quit = true;
     worker.work();
+    // The runner catches a panic, and so also what a script asserts.
+    assert_ne!(controls.status().end, Some(End::Crashed), "a script failed, see above");
 }
 
 fn stop_at(fake: &Fake, controls: &Controls, ms: u64) {
@@ -133,6 +135,26 @@ fn it_waits_for_what_is_in_the_way() {
     let sent = worker.sender.system.take_presses();
     assert!((500..=550).contains(&sent[0].0), "{sent:?}");
     assert_eq!((sent.len(), status.end), (4, Some(End::Finished)));
+}
+
+#[test]
+fn something_in_the_way_for_a_moment_does_not_hide_what_comes_later() {
+    let beside = vec![Step { id: 2, ..hold(F) }];
+    let setup = Setup { beside, ..endless(Step { interval_ms: 60_000, ..key(E) }) };
+    run("moment", setup, |fake, controls| {
+        // Gone again when it is looked at for the second time.
+        fake.block_step(E, Blocked::NoScreen, true);
+        let waiting = controls.clone();
+        fake.at(500, |fake| {
+            assert!(fake.is_held(F));
+            fake.block_step(F, Blocked::Admin, false);
+        });
+        fake.at(700, move |fake| {
+            assert_eq!(waiting.status().state, State::Waiting(Blocked::Admin));
+            assert!(!fake.is_held(F));
+        });
+        stop_at(fake, controls, 800);
+    });
 }
 
 #[test]

@@ -27,9 +27,9 @@ pub fn wide_row<T>(ui: &mut Ui, label: &str, width: f32, controls: impl FnOnce(&
 
 /// What is wrong with the row above.
 pub fn problem(ui: &mut Ui, text: &str) {
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         ui.add_space(LABEL + ui.spacing().item_spacing.x);
-        ui.label(RichText::new(text).color(palette(ui).error));
+        ui.vertical(|ui| ui.label(RichText::new(text).color(palette(ui).error)));
     });
 }
 

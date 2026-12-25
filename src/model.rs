@@ -335,12 +335,13 @@ pub enum Problem {
 impl Problem {
     pub fn text(self) -> &'static str {
         match self {
-            Problem::Interval | Problem::PressLength | Problem::Time | Problem::TotalTime => {
-                "Enter a whole number of ms, from 1 to 4,294,967,295."
-            }
-            Problem::Times | Problem::Repeats | Problem::Rounds => {
-                "Enter a whole number, from 1 to 4,294,967,295."
-            }
+            Problem::Interval
+            | Problem::PressLength
+            | Problem::Time
+            | Problem::TotalTime
+            | Problem::Times
+            | Problem::Repeats
+            | Problem::Rounds => "A whole number from 1 to 4,294,967,295.",
             Problem::Clicks => "Choose single, double or triple.",
             Problem::HoldTimes => "Holding happens once. Stop it with the hotkey or after a time.",
             Problem::HotkeyInUse => "This key starts and stops Clickwork. Choose another key.",

@@ -608,7 +608,7 @@ fn draw_mouse(ui: &Ui, area: Rect, button: Button) {
     let line = Stroke::new(2.0, colors.cap_line);
     let painter = ui.painter();
     for (side, y) in [(Button::Forward, 62.0), (Button::Back, 86.0)] {
-        let place = pos2(body.left() - 5.0, body.top() + y);
+        let place = pos2(body.left() - 7.0, body.top() + y);
         let shape = Rect::from_min_size(place, vec2(14.0, 21.0));
         let face = if button == side { colors.action } else { colors.control };
         painter.rect_filled(shape, 4, face);
