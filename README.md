@@ -11,8 +11,10 @@ Clicks the mouse and presses keys for you. One small window for both, written in
   button that you or another step presses or releases, or the start or end of a step.
 - A small panel shows the run and never takes the keyboard from your game. *Try one round* shows it in the list instead.
 - Undo with Ctrl+Z, redo with Ctrl+Y.
+- Keep setups under a name, and share them as files. Drop such a file on the window to import it.
+- Updates itself, after asking.
 
-Work in progress: for Windows 10 and 11 for now, and there is no download yet.
+For Windows 10 and 11. Download `clickwork.exe` from the [newest release](https://github.com/Extreme-Hunt/clickwork/releases/latest) and start it; there is nothing to install. Windows may say that it doesn't know the publisher, because a certificate for that costs money every year.
 
 ## Good to know
 
@@ -23,8 +25,10 @@ Work in progress: for Windows 10 and 11 for now, and there is no download yet.
 - **Programs that run as administrator** ignore input from normal programs, and F6 doesn't work while one is in front. Clickwork then pauses and offers to restart as administrator.
 - **Speed:** 1 ms is the shortest interval. Windows itself needs about half a millisecond for each press and release, so expect roughly 700 to 900 per second at most.
 - Programs can see that the input comes from software. Clickwork doesn't hide that. Many online games forbid it.
-- **Settings** are in `%APPDATA%\Clickwork`. Put an empty file called `portable` beside the exe to keep them there instead.
-- It uses no network and keeps no log.
+- **Setups:** Clickwork always opens with what you had, saved or not. Changes that you didn't save wait until you open that setup again. An imported setup never starts by itself.
+- **Settings** and setups are in `%APPDATA%\Clickwork`. Put an empty file called `portable` beside the exe to keep them there instead.
+- **Updates:** once a day at most, when it starts, Clickwork asks GitHub which version is the newest. That request says nothing about you or your setups. Turn it off under *More*. An update is only used if its signature is good, and the old version comes back if the new one doesn't start. Clickwork uses no network for anything else.
+- **Log:** `clickwork.log`, beside the settings, has errors and when runs started and stopped, but no keys, texts or places.
 
 ## Build
 
@@ -38,4 +42,10 @@ bash scripts/release.sh                                          makes dist/clic
 
 To run a second copy with its own settings, set `CLICKWORK_DIR` to an empty folder.
 
-The font is [Barlow](https://github.com/jpt/barlow), under the [SIL Open Font License](assets/fonts/OFL.txt).
+## Release
+
+Put the version in `Cargo.toml` and what is new in `CHANGELOG.md`, and push a tag such as `v0.1.0`. GitHub builds, signs and publishes it. `scripts/make-key.sh` made the signing key, which is only in the `release` environment on GitHub and with the owner.
+
+## License
+
+[MIT](LICENSE). Each release has a `licenses.txt` with the licenses of everything inside. The font is [Barlow](https://github.com/jpt/barlow), under the [SIL Open Font License](assets/fonts/OFL.txt).

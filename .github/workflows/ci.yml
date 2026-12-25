@@ -1,0 +1,51 @@
+name: CI
+
+# Checks and builds everything. release.yml calls it too, so a release is what the checks have seen.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Test and build (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      # rustup installs the toolchain in rust-toolchain.toml.
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: scripts/release.sh
+      - run: python scripts/licenses.py > dist/licenses.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: clickwork
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  scripts:
+    name: Check the scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck scripts/*.sh
+      - run: scripts/sign-test.sh

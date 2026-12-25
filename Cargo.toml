@@ -3,6 +3,8 @@ name = "clickwork"
 version = "0.1.0"
 edition = "2024"
 description = "Clicks the mouse and presses keys for you"
+license = "MIT"
+repository = "https://github.com/Extreme-Hunt/clickwork"
 publish = false
 
 [dependencies]

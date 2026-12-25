@@ -23,7 +23,6 @@ Known and left for later:
 - AltGr combinations are sent as Alt.
 - Screen readers don't hear the line under Start, nor which key is being pressed during a run.
 - The rate beside "Every 1 ms" says 1,000 per second. About 750 is what Windows manages.
-- No log file yet.
 - Not tried: several screens, locking and sleep on a real PC, a run of more than a minute.
 
 ## Review of stage 2

@@ -1,0 +1,85 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds, signs and publishes that version. Every copy of Clickwork then finds it in
+# latest.json.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the version, the key and the notes
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::Cargo.toml has version $version"; exit 1; }
+          [ -s assets/updater.pub ] || { echo "::error::assets/updater.pub is empty"; exit 1; }
+          scripts/notes.sh "$version"
+
+  build:
+    name: Build
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  # The only job that gets the key. It runs none of our dependencies, because whatever runs next to the key could take
+  # it and sign updates that every copy accepts.
+  sign:
+    name: Sign
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: clickwork
+          path: dist
+      - env:
+          UPDATER_SIGNING_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
+          UPDATER_SIGNING_KEY_PASSWORD: ${{ secrets.UPDATER_SIGNING_KEY_PASSWORD }}
+        run: scripts/sign.sh dist/clickwork.exe "${GITHUB_REF_NAME#v}" windows-x86_64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signature
+          path: dist/clickwork.exe.sig
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          scripts/notes.sh "$version" > notes.md
+          jq -n --arg version "$version" --rawfile notes notes.md --rawfile signature dist/clickwork.exe.sig \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/clickwork.exe" \
+            '{version: $version, notes: $notes, files: {"windows-x86_64": {url: $url, signature: $signature}}}' \
+            > dist/latest.json
+          # Nobody sees it before every file is there.
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Clickwork $version" \
+            --notes-file notes.md dist/clickwork.exe dist/clickwork.exe.sig dist/licenses.txt dist/latest.json
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
