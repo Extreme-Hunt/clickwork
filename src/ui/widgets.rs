@@ -2,9 +2,9 @@
 
 use super::theme::{self, INK, ON_ACTION, bold, focus_ring, key_cap, palette};
 use eframe::egui::{
-    Align, Align2, Button, Color32, FontFamily, FontId, Id, Layout, Rect, Response, RichText,
-    Sense, Stroke, StrokeKind, TextEdit, TextWrapMode, Ui, UiBuilder, Vec2, ViewportCommand,
-    WidgetInfo, accesskit::Role, containers::menu::MenuButton, pos2, vec2,
+    Align, Align2, Atom, Button, Color32, ComboBox, FontFamily, FontId, Id, IdSalt, Layout, Rect,
+    Response, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, TextWrapMode, Ui, UiBuilder,
+    Vec2, ViewportCommand, WidgetInfo, accesskit::Role, containers::menu::MenuButton, pos2, vec2,
 };
 
 pub const ROW: f32 = 36.0;
@@ -65,8 +65,8 @@ pub fn choices<T: PartialEq + Copy>(
             *current = *value;
         }
         let ink = if selected {
-            ui.painter().rect_filled(cell, 7, colors.action);
-            ON_ACTION
+            theme::chosen(ui, cell, 7);
+            colors.text
         } else {
             if response.hovered() {
                 ui.painter().rect_filled(cell, 7, colors.control);
@@ -87,18 +87,16 @@ pub fn option(ui: &mut Ui, name: &str, selected: bool) -> Response {
     let (area, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), ROW + 4.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, name));
-    let (face, edge, ink) = if selected {
-        (colors.action, colors.action, ON_ACTION)
-    } else if response.hovered() {
-        (colors.track, colors.line, colors.text)
+    if selected {
+        theme::chosen(ui, area, 8);
     } else {
-        (colors.control, colors.line, colors.text)
-    };
-    ui.painter().rect_filled(area, 8, edge);
-    ui.painter().rect_filled(area.shrink(1.5), 7, face);
+        let face = if response.hovered() { colors.track } else { colors.control };
+        let line = Stroke::new(1.5, colors.line);
+        ui.painter().rect(area, 8, face, line, StrokeKind::Inside);
+    }
     let font = if selected { bold(16.0) } else { FontId::proportional(16.0) };
-    let place = pos2(area.left() + 14.0, area.center().y);
-    ui.painter().text(place, Align2::LEFT_CENTER, name, font, ink);
+    let place = pos2(area.left() + 12.0, area.center().y);
+    ui.painter().text(place, Align2::LEFT_CENTER, name, font, colors.text);
     if response.has_focus() {
         focus_ring(ui, area, colors.accent, 8);
     }
@@ -154,19 +152,66 @@ pub fn button(ui: &mut Ui, name: &str) -> Response {
     response
 }
 
+/// Left and right of the text in a menu.
+pub const ENTRY_MARGIN: f32 = 12.0;
+
 /// A plain button that opens a list of things to choose from.
-pub fn menu(ui: &mut Ui, name: &str, entries: impl FnOnce(&mut Ui)) {
+pub fn menu(ui: &mut Ui, name: &str, entries: impl FnOnce(&mut Ui)) -> Response {
     let colors = palette(ui);
-    let face = Button::new(name)
+    // Room for the arrow, which tells it from a button that does something at once.
+    let arrow = Atom::custom(IdSalt::new("arrow"), vec2(10.0, 6.0));
+    let face = Button::new((name, arrow))
         .fill(colors.control)
         .min_size(vec2(0.0, ROW))
         .wrap_mode(TextWrapMode::Extend);
     let (response, _) = MenuButton::from_button(face).ui(ui, |ui| {
-        ui.spacing_mut().button_padding = vec2(12.0, 6.0);
+        ui.spacing_mut().button_padding = vec2(ENTRY_MARGIN, 6.0);
         entries(ui);
     });
+    let color = if ui.is_enabled() { colors.text } else { colors.line };
+    let middle = pos2(response.rect.right() - 14.0, response.rect.center().y);
+    let corner = |x: f32, y: f32| middle + vec2(x, y);
+    let arrow = vec![corner(-4.5, -2.5), corner(4.5, -2.5), corner(0.0, 3.0)];
+    ui.painter().add(Shape::convex_polygon(arrow, color, Stroke::NONE));
     if response.has_focus() {
         focus_ring(ui, response.rect, colors.accent, 8);
+    }
+    response
+}
+
+/// Shows what is chosen, and opens a list to choose another. `name` is what a screen reader says.
+pub fn pick<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    name: &str,
+    chosen: &mut T,
+    all: &[(T, String)],
+    otherwise: &str,
+) {
+    ui.spacing_mut().interact_size.y = ROW;
+    let text = all.iter().find(|(of, _)| of == chosen).map_or(otherwise, |(_, text)| text);
+    let list = ComboBox::from_id_salt(name).width(ui.available_width()).height(400.0);
+    let list = list.selected_text(text).show_ui(ui, |ui| {
+        for (value, text) in all {
+            if ui.selectable_label(value == chosen, text).clicked() {
+                *chosen = *value;
+                ui.close();
+            }
+        }
+    });
+    let id = list.response.id;
+    ui.ctx().accesskit_node_builder(id, |node| node.set_label(name));
+    // When the keyboard closes the list, the focus goes back to where it was.
+    let is_open = list.inner.is_some();
+    let clicked = ui.input(|input| input.pointer.any_released());
+    let was_open = ui.data_mut(|data| {
+        let last: &mut bool = data.get_temp_mut_or_default(id.with("open by keyboard"));
+        std::mem::replace(last, is_open && !clicked)
+    });
+    if was_open && !is_open && !clicked {
+        list.response.request_focus();
+    }
+    if list.response.has_focus() {
+        focus_ring(ui, list.response.rect, palette(ui).accent, 8);
     }
 }
 

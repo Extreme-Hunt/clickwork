@@ -29,6 +29,11 @@ pub fn grouped(number: u64) -> String {
     text
 }
 
+/// What comes after a number of times.
+pub fn times(number: u64) -> &'static str {
+    if number == 1 { "time" } else { "times" }
+}
+
 /// "10 per second", "every 2.5 s" or "every 5 min": the interval in words.
 pub fn rate(interval_ms: u32) -> String {
     match interval_ms {

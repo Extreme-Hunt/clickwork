@@ -4,17 +4,17 @@ use super::{
     Act, Choosing, GAP, View, combo_name, input_name, spot_is_gone,
     theme::palette,
     title, typed,
-    widgets::{ROW, button, choices, key_button, number, option, problem, row},
+    widgets::{ROW, button, choices, key_button, number, option, pick, problem, row},
 };
 use crate::{
     model::{
         Action, Begin, Button, Edge, End, Input, Kind, Problem, Source, Step, StopRule, Trigger,
     },
     platform::key_name,
-    words::{parse_position, rate, time},
+    words::{parse_position, rate, time, times},
 };
 use eframe::egui::{
-    Align, ComboBox, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align, CursorIcon, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
 const NARROW: f32 = 96.0;
@@ -60,9 +60,7 @@ impl View {
                 } else if !simple {
                     self.show_end(ui, &mut step, acts);
                 }
-                if simple {
-                    self.show_stop(ui, Some(&mut step));
-                } else {
+                if !simple {
                     self.show_warnings(ui, &step);
                 }
             }
@@ -71,7 +69,7 @@ impl View {
                 let wrong = self.has(true, Problem::Repeats);
                 row(ui, "Repeat", |ui| {
                     number(ui, &mut self.fields.repeats, "Repeat the group", NARROW, wrong);
-                    ui.label("times");
+                    ui.label(times(typed(&self.fields.repeats).into()));
                 });
                 if wrong {
                     problem(ui, Problem::Repeats.text());
@@ -112,6 +110,7 @@ impl View {
                 let can = self.settings.setup.clone().shift(id, up);
                 if ui.add_enabled_ui(can, |ui| button(ui, name)).inner.clicked() {
                     self.settings.setup.shift(id, up);
+                    self.reveal = true;
                     same = false;
                 }
             }
@@ -122,10 +121,7 @@ impl View {
                 same = false;
             }
             if button(ui, "Remove").clicked() {
-                let number = self.settings.setup.number(id).unwrap_or(1);
-                self.settings.setup.remove(id);
-                let next = self.settings.setup.steps().take(number).last().map(|(s, _)| s.id);
-                self.select(next.unwrap_or(0), acts);
+                self.remove_step(id, acts);
                 same = false;
             }
         });
@@ -141,6 +137,14 @@ impl View {
             }
         }
         same
+    }
+
+    /// Removes a step and selects the one that takes its place.
+    pub(super) fn remove_step(&mut self, id: u32, acts: &mut Vec<Act>) {
+        let number = self.settings.setup.number(id).unwrap_or(1);
+        self.settings.setup.remove(id);
+        let next = self.settings.setup.steps().take(number).last().map(|(step, _)| step.id);
+        self.select(next.unwrap_or(0), acts);
     }
 
     fn show_key(&mut self, ui: &mut Ui, step: &Step, acts: &mut Vec<Act>) {
@@ -269,8 +273,8 @@ impl View {
         let name = if waits { "Until" } else { "Ends" };
         row(ui, name, |ui| {
             let all = [
-                (End::Times, "After times"),
-                (End::Time, "After time"),
+                (End::Times, "After a count"),
+                (End::Time, "After a time"),
                 (End::Trigger, "On a trigger"),
             ];
             // Waiting and holding can't be counted.
@@ -285,7 +289,7 @@ impl View {
                 let wrong = self.has(true, Problem::Times);
                 row(ui, "", |ui| {
                     number(ui, &mut self.fields.times, "Number of times", NARROW, wrong);
-                    ui.label("times");
+                    ui.label(times(typed(&self.fields.times).into()));
                     if let Some(length) = step.length_ms().filter(|_| !wrong) {
                         right(ui, &time(length));
                     }
@@ -349,70 +353,55 @@ impl View {
     ) {
         // Both can be there at once, so each says which one it is.
         let group = if which == Choosing::BeginTrigger { "Starts" } else { "Ends" };
-        if beside {
-            row(ui, "When", |ui| {
-                let sources = [
-                    (Source::Me, "By me"),
-                    (Source::Sequence, "By steps"),
-                    (Source::StepStart, "Step start"),
-                    (Source::StepEnd, "Step end"),
-                ];
-                choices(ui, group, &mut trigger.source, &sources);
-            });
-        }
-        if matches!(trigger.source, Source::StepStart | Source::StepEnd) {
-            row(ui, "", |ui| {
-                ui.spacing_mut().interact_size.y = ROW;
-                self.show_step_choice(ui, trigger, which);
-            });
-        } else {
-            let mut is_key = !matches!(trigger.input, Some(Input::Button(_)));
-            let was_key = is_key;
-            row(ui, if beside { "" } else { "When" }, |ui| {
-                choices(ui, group, &mut is_key, &[(true, "A key"), (false, "A mouse button")]);
-            });
-            if is_key != was_key {
+        let is_key = |trigger: &Trigger| !matches!(trigger.input, Some(Input::Button(_)));
+        let was_key = is_key(trigger);
+        let now = (trigger.source, was_key, trigger.edge);
+        let mut when = now;
+        row(ui, "When", |ui| {
+            let all = if beside { &WHEN[..] } else { &WHEN[..4] };
+            // Which key it was doesn't matter for the start or end of a step.
+            let same = |of: &When| of.0 == now.0 && (is_step(of.0) || *of == now);
+            let all: Vec<_> = all
+                .iter()
+                .map(|(of, name)| (if same(of) { now } else { *of }, name.to_string()))
+                .collect();
+            pick(ui, &format!("{group}: when"), &mut when, &all, "");
+        });
+        if when != now {
+            (trigger.source, trigger.edge) = (when.0, when.2);
+            if !is_step(when.0) && when.1 != was_key {
                 // The one from before, if there was one.
-                let fits = |input: &Input| matches!(input, Input::Key(_)) == is_key;
                 let place = (self.selected, which);
+                let fits = |input: &Input| matches!(input, Input::Key(_)) == when.1;
                 let spare = self.spare.remove(&place).filter(fits);
                 self.spare.extend(trigger.input.map(|input| (place, input)));
-                trigger.input = spare.or_else(|| (!is_key).then_some(Input::Button(Button::Right)));
+                trigger.input = spare.or_else(|| (!when.1).then_some(Input::Button(Button::Right)));
             }
-            if let Some(Input::Button(button)) = &mut trigger.input {
-                row(ui, "", |ui| {
-                    let buttons = [
-                        (Button::Left, "Left"),
-                        (Button::Middle, "Middle"),
-                        (Button::Right, "Right"),
-                        (Button::Back, "Back"),
-                        (Button::Forward, "Forward"),
-                    ];
-                    choices(ui, group, button, &buttons);
-                });
-            }
-            row(ui, "", |ui| {
-                if is_key {
-                    let name = match trigger.input {
-                        Some(Input::Key(key)) => Some(key_name(key)),
-                        _ => None,
-                    };
-                    let listening = self.choosing == Some(which);
-                    let size = vec2(NARROW, ROW);
-                    show_key_choice(
-                        ui,
-                        acts,
-                        which,
-                        listening,
-                        size,
-                        &format!("{group}: trigger key"),
-                        name,
-                    );
-                }
-                let edges = [(Edge::Press, "Pressed"), (Edge::Release, "Released")];
-                choices(ui, group, &mut trigger.edge, &edges);
-            });
         }
+        row(ui, "", |ui| match &mut trigger.input {
+            _ if is_step(trigger.source) => {
+                self.show_step_choice(ui, trigger, which);
+            }
+            Some(Input::Button(button)) => {
+                let buttons = [
+                    (Button::Left, "Left"),
+                    (Button::Middle, "Middle"),
+                    (Button::Right, "Right"),
+                    (Button::Back, "Back"),
+                    (Button::Forward, "Forward"),
+                ];
+                choices(ui, group, button, &buttons);
+            }
+            key => {
+                let name = match key {
+                    Some(Input::Key(key)) => Some(key_name(*key)),
+                    _ => None,
+                };
+                let listening = self.choosing == Some(which);
+                let what = format!("{group}: trigger key");
+                show_key_choice(ui, acts, which, listening, vec2(WIDE, ROW), &what, name);
+            }
+        });
         let found = if which == Choosing::BeginTrigger {
             [Problem::BeginTrigger, Problem::BeginTriggerIsHotkey, Problem::BeginStep]
         } else {
@@ -424,25 +413,17 @@ impl View {
     }
 
     fn show_step_choice(&self, ui: &mut Ui, trigger: &mut Trigger, which: Choosing) {
-        let steps: Vec<(u32, String)> = self
+        let steps: Vec<_> = self
             .settings
             .setup
             .steps()
             .enumerate()
             .filter(|(_, (step, beside))| !beside && step.kind != Kind::Group)
-            .map(|(i, (step, _))| (step.id, format!("{}. {}", i + 1, title(step))))
+            .map(|(i, (step, _))| (Some(step.id), format!("{}. {}", i + 1, title(step))))
             .collect();
-        let chosen = steps.iter().find(|(id, _)| Some(*id) == trigger.step);
-        let text = chosen.map_or("Choose a step", |(_, name)| name);
-        let list = ComboBox::from_id_salt(which as u8).width(ui.available_width());
-        let list = list.selected_text(text).show_ui(ui, |ui| {
-            for (id, name) in &steps {
-                ui.selectable_value(&mut trigger.step, Some(*id), name);
-            }
-        });
         let begins = which == Choosing::BeginTrigger;
         let name = if begins { "Starts with which step" } else { "Ends with which step" };
-        ui.ctx().accesskit_node_builder(list.response.id, |node| node.set_label(name));
+        pick(ui, name, &mut trigger.step, &steps, "Choose a step");
     }
 
     /// Things that work, but maybe not as expected.
@@ -462,25 +443,24 @@ impl View {
     }
 
     /// When the run stops. In the simple window the number of times belongs to its only step.
-    pub(super) fn show_stop(&mut self, ui: &mut Ui, only: Option<&mut Step>) {
-        let simple = only.is_some();
-        let holds = only.as_ref().is_some_and(|step| step.holds());
+    pub(super) fn show_stop(&mut self, ui: &mut Ui) {
+        let simple = !self.list;
+        let holds = self.settings.setup.step(self.selected).is_some_and(Step::holds);
         let was = self.settings.setup.stop;
         row(ui, "Stop", |ui| {
             let hotkey = format!("With {}", self.hotkey());
             let rules = [
                 (StopRule::Hotkey, hotkey.as_str()),
-                (StopRule::Rounds, if simple { "After times" } else { "After rounds" }),
-                (StopRule::Time, "After time"),
+                (StopRule::Rounds, if simple { "After a count" } else { "After rounds" }),
+                (StopRule::Time, "After a time"),
             ];
             choices(ui, "Stop", &mut self.settings.setup.stop, &rules);
         });
-        if let Some(step) = only
-            && self.settings.setup.stop == StopRule::Rounds
-            && was != StopRule::Rounds
-        {
+        if simple && self.settings.setup.stop == StopRule::Rounds && was != StopRule::Rounds {
             // Left from when there were more steps. The simple window doesn't show these two.
-            step.end = End::Times;
+            if let Some(step) = self.settings.setup.step_mut(self.selected) {
+                step.end = End::Times;
+            }
             self.settings.setup.rounds = 1;
             self.fields.rounds = "1".into();
         }
@@ -490,7 +470,7 @@ impl View {
                 if !holds {
                     row(ui, "", |ui| {
                         number(ui, &mut self.fields.times, "Number of times", NARROW, wrong);
-                        ui.label("times");
+                        ui.label(times(typed(&self.fields.times).into()));
                     });
                 }
                 if wrong {
@@ -503,7 +483,7 @@ impl View {
                 let wrong = self.has(false, Problem::Rounds);
                 row(ui, "", |ui| {
                     number(ui, &mut self.fields.rounds, "Number of rounds", NARROW, wrong);
-                    ui.label("rounds");
+                    ui.label(if typed(&self.fields.rounds) == 1 { "round" } else { "rounds" });
                 });
                 if wrong {
                     problem(ui, Problem::Rounds.text());
@@ -529,7 +509,31 @@ impl View {
         }
         self.settings.setup.rounds = typed(&self.fields.rounds);
         self.settings.setup.time_ms = typed(&self.fields.total_time);
+        if simple && let Some(step) = self.settings.setup.step_mut(self.selected) {
+            step.times = typed(&self.fields.times);
+        }
     }
+}
+
+/// Who does it, whether it is a key, and whether it is pressed or released.
+type When = (Source, bool, Edge);
+
+/// The first four are the ones that can end a step in order.
+const WHEN: [(When, &str); 10] = [
+    ((Source::Me, true, Edge::Press), "I press a key"),
+    ((Source::Me, true, Edge::Release), "I release a key"),
+    ((Source::Me, false, Edge::Press), "I press a mouse button"),
+    ((Source::Me, false, Edge::Release), "I release a mouse button"),
+    ((Source::Sequence, true, Edge::Press), "A step in order presses a key"),
+    ((Source::Sequence, true, Edge::Release), "A step in order releases a key"),
+    ((Source::Sequence, false, Edge::Press), "A step in order presses a button"),
+    ((Source::Sequence, false, Edge::Release), "A step in order releases a button"),
+    ((Source::StepStart, true, Edge::Press), "A step in order starts"),
+    ((Source::StepEnd, true, Edge::Press), "A step in order ends"),
+];
+
+fn is_step(source: Source) -> bool {
+    matches!(source, Source::StepStart | Source::StepEnd)
 }
 
 /// A key to click on, to choose another one by pressing it.
@@ -576,8 +580,17 @@ fn show_time(ui: &mut Ui, field: &mut String, name: &str, ms: u32, wrong: bool) 
 
 fn show_buttons(ui: &mut Ui, step: &mut Step) {
     ui.horizontal(|ui| {
-        let (area, _) = ui.allocate_exact_size(vec2(124.0, 136.0), Sense::hover());
-        draw_mouse(ui, area, step.button);
+        // The keyboard has the names beside it.
+        let (area, picture) = ui.allocate_exact_size(vec2(124.0, 136.0), Sense::CLICK);
+        let part = |place: Option<Pos2>| place.and_then(|place| button_at(area, place));
+        if let Some(button) = part(picture.interact_pointer_pos()).filter(|_| picture.clicked()) {
+            step.button = button;
+        }
+        let hovered = part(picture.hover_pos());
+        if hovered.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        draw_mouse(ui, area, step.button, hovered);
         let columns: [&[_]; 2] = [
             &[
                 (Button::Left, "Left button"),
@@ -601,36 +614,71 @@ fn show_buttons(ui: &mut Ui, step: &mut Step) {
     });
 }
 
-/// A computer mouse with the chosen button filled in.
-fn draw_mouse(ui: &Ui, area: Rect, button: Button) {
-    let colors = palette(ui);
+/// The outline of the mouse in the picture, and how far down its buttons go.
+fn mouse_body(area: Rect) -> (Rect, f32) {
     let body = Rect::from_center_size(area.center(), vec2(88.0, 130.0)).translate(vec2(0.0, -2.0));
+    (body, body.top() + 56.0)
+}
+
+fn mouse_wheel(body: Rect) -> Rect {
+    Rect::from_center_size(pos2(body.center().x, body.top() + 32.0), vec2(16.0, 30.0))
+}
+
+/// The two at the side, of which most is behind the mouse.
+fn side_buttons(body: Rect) -> [(Button, Rect); 2] {
+    [(Button::Forward, 62.0), (Button::Back, 86.0)].map(|(button, y)| {
+        let place = pos2(body.left() - 7.0, body.top() + y);
+        (button, Rect::from_min_size(place, vec2(14.0, 21.0)))
+    })
+}
+
+/// Which button is at this place in the picture.
+fn button_at(area: Rect, place: Pos2) -> Option<Button> {
+    let (body, split) = mouse_body(area);
+    let side = side_buttons(body).into_iter().find(|(_, side)| {
+        // They are small, so it doesn't have to be exact.
+        let room = Rect::from_min_max(pos2(area.left(), side.top() - 1.0), side.max);
+        room.contains(place)
+    });
+    if let Some((button, _)) = side {
+        Some(button)
+    } else if mouse_wheel(body).expand(4.0).contains(place) {
+        Some(Button::Middle)
+    } else if body.contains(place) && place.y < split {
+        Some(if place.x < body.center().x { Button::Left } else { Button::Right })
+    } else {
+        None
+    }
+}
+
+/// A computer mouse with the chosen button filled in.
+fn draw_mouse(ui: &Ui, area: Rect, button: Button, hovered: Option<Button>) {
+    let colors = palette(ui);
+    let (body, split) = mouse_body(area);
     let line = Stroke::new(2.0, colors.cap_line);
     let painter = ui.painter();
-    for (side, y) in [(Button::Forward, 62.0), (Button::Back, 86.0)] {
-        let place = pos2(body.left() - 7.0, body.top() + y);
-        let shape = Rect::from_min_size(place, vec2(14.0, 21.0));
-        let face = if button == side { colors.action } else { colors.control };
-        painter.rect_filled(shape, 4, face);
+    let face = |of: Button| match of {
+        of if of == button => colors.action,
+        of if Some(of) == hovered => colors.track,
+        _ => colors.control,
+    };
+    for (side, shape) in side_buttons(body) {
+        painter.rect_filled(shape, 4, face(side));
         painter.rect_stroke(shape, 4, line, StrokeKind::Inside);
     }
     painter.rect_filled(body.translate(vec2(0.0, 5.0)), 44, colors.line);
     painter.rect_filled(body, 44, colors.control);
-    let split = body.top() + 56.0;
-    let fill = |from: f32, to: f32| {
+    let middle = body.center().x;
+    for (of, from, to) in
+        [(Button::Left, body.left(), middle), (Button::Right, middle, body.right())]
+    {
         let clip = Rect::from_min_max(pos2(from, body.top()), pos2(to, split));
-        painter.with_clip_rect(clip).rect_filled(body, 44, colors.action);
-    };
-    match button {
-        Button::Left => fill(body.left(), body.center().x),
-        Button::Right => fill(body.center().x, body.right()),
-        Button::Middle | Button::Back | Button::Forward => {}
+        painter.with_clip_rect(clip.intersect(ui.clip_rect())).rect_filled(body, 44, face(of));
     }
     painter.rect_stroke(body, 44, line, StrokeKind::Inside);
     painter.hline(body.x_range(), split, line);
-    painter.vline(body.center().x, body.top()..=split, line);
-    let wheel = Rect::from_center_size(pos2(body.center().x, body.top() + 32.0), vec2(16.0, 30.0));
-    let face = if button == Button::Middle { colors.action } else { colors.control };
-    painter.rect_filled(wheel, 8, face);
+    painter.vline(middle, body.top()..=split, line);
+    let wheel = mouse_wheel(body);
+    painter.rect_filled(wheel, 8, face(Button::Middle));
     painter.rect_stroke(wheel, 8, line, StrokeKind::Middle);
 }

@@ -10,7 +10,7 @@ use crate::{
     model::{Button, End, Kind, Step, StopRule},
     platform::Blocked,
     runner::State,
-    words::{grouped, time},
+    words::{grouped, time, times},
 };
 use eframe::egui::{Align, Color32, Label, Layout, RichText, Sense, Ui, vec2};
 use std::time::Instant;
@@ -83,7 +83,9 @@ impl View {
                 let left = start.saturating_duration_since(Instant::now()).as_secs_f32();
                 format!("Starts in {}", left.ceil().max(1.0))
             }
-            State::Waiting(_) | State::Paused => "Paused".into(),
+            // Not "Paused", because Pause is still there to press.
+            State::Waiting(_) => "Waiting".into(),
+            State::Paused => "Paused".into(),
             State::Running | State::Idle => match self.busy_step() {
                 Some((step, _)) => match self.settings.setup.simple() {
                     Some(_) => verb(step).into(),
@@ -112,9 +114,10 @@ impl View {
                 }
             },
             End::Times if !setup.is_endless() && !setup.is_beside(step.id) => {
-                format!("{} of {} times", grouped(count), grouped(step.times.into()))
+                let all = step.times.into();
+                format!("{} of {} {}", grouped(count), grouped(all), times(all))
             }
-            _ => format!("{} times", grouped(count)),
+            _ => format!("{} {}", grouped(count), times(count)),
         };
         if setup.simple().is_some() || setup.order.is_empty() {
             return how_far;

@@ -1,8 +1,8 @@
 //! Colors, fonts and the shapes that make a control look like a key.
 
 use eframe::egui::{
-    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Rect, Stroke,
-    StrokeKind, TextStyle, Theme, Ui, Visuals, vec2,
+    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Id, Rect,
+    Stroke, StrokeKind, TextStyle, Theme, Ui, Visuals, vec2,
 };
 
 #[derive(Clone, Copy)]
@@ -16,10 +16,12 @@ pub struct Palette {
     pub text: Color32,
     pub quiet: Color32,
     pub error: Color32,
-    /// Filled buttons and chosen options.
+    /// Start, and what is being pressed. Nothing else is filled with it, so that Start stands out.
     pub action: Color32,
     /// The action color for lines and text on the background.
     pub accent: Color32,
+    /// Behind what is chosen, inside a line of the accent color.
+    pub chosen: Color32,
 }
 
 pub const ON_ACTION: Color32 = Color32::WHITE;
@@ -37,6 +39,7 @@ pub const LIGHT: Palette = Palette {
     error: Color32::from_rgb(0xA3, 0x16, 0x0B),
     action: Color32::from_rgb(0x1F, 0x3F, 0xD6),
     accent: Color32::from_rgb(0x1F, 0x3F, 0xD6),
+    chosen: Color32::from_rgb(0xE3, 0xE8, 0xFF),
 };
 
 pub const DARK: Palette = Palette {
@@ -50,6 +53,7 @@ pub const DARK: Palette = Palette {
     error: Color32::from_rgb(0xFF, 0xA3, 0x94),
     action: Color32::from_rgb(0x3A, 0x57, 0xE0),
     accent: Color32::from_rgb(0xA9, 0xB8, 0xFF),
+    chosen: Color32::from_rgb(0x2F, 0x39, 0x66),
 };
 
 pub fn palette(ui: &Ui) -> Palette {
@@ -101,6 +105,12 @@ pub fn set_up(ctx: &Context) {
                 widget.bg_stroke = Stroke::new(1.5, palette.line);
                 widget.expansion = 0.0;
             }
+            // Lists to choose from look like the other buttons.
+            v.widgets.inactive.weak_bg_fill = palette.control;
+            v.widgets.hovered.weak_bg_fill = palette.track;
+            v.widgets.active.weak_bg_fill = palette.track;
+            // Always in sight, as a sign that there is more.
+            style.spacing.scroll.dormant_handle_opacity = 0.6;
             style.spacing.item_spacing = vec2(8.0, 8.0);
             style.text_styles.insert(TextStyle::Body, FontId::proportional(16.0));
             style.text_styles.insert(TextStyle::Button, FontId::proportional(16.0));
@@ -117,8 +127,23 @@ pub fn key_cap(ui: &Ui, area: Rect, face: Color32, edge: Color32, height: f32, r
     painter.rect_filled(top, radius.saturating_sub(1), face);
 }
 
-/// Shows which control has the keyboard focus.
+/// Something that is chosen: a light face in a line of the accent color.
+pub fn chosen(ui: &Ui, area: Rect, radius: u8) {
+    let colors = palette(ui);
+    let line = Stroke::new(2.0, colors.accent);
+    ui.painter().rect(area, radius, colors.chosen, line, StrokeKind::Inside);
+}
+
+/// Shows which control has the keyboard focus, and brings it in sight when it gets it.
 pub fn focus_ring(ui: &Ui, area: Rect, color: Color32, radius: u8) {
+    let now = ui.memory(|memory| memory.focused());
+    let before = ui.data_mut(|data| {
+        let last: &mut Option<Id> = data.get_temp_mut_or_default(Id::unique("last focus"));
+        std::mem::replace(last, now)
+    });
+    if before != now {
+        ui.scroll_to_rect(area.expand(6.0), None);
+    }
     ui.painter().rect_stroke(
         area.expand(3.0),
         radius + 3,
@@ -156,13 +181,18 @@ mod tests {
                 (p.accent, p.back),
                 (p.accent, p.control),
                 (ON_ACTION, p.action),
+                (p.text, p.chosen),
+                (p.error, p.chosen),
+                (p.error, p.control),
                 (ON_ACTION, RUNNING),
                 (INK, Color32::WHITE),
             ];
             for (a, b) in text {
                 assert!(contrast(a, b) >= 4.5, "{a:?} on {b:?}: {}", contrast(a, b));
             }
-            for (a, b) in [(p.line, p.control), (p.line, p.back), (p.cap_line, p.back)] {
+            for (a, b) in
+                [(p.line, p.control), (p.line, p.back), (p.cap_line, p.back), (p.accent, p.track)]
+            {
                 assert!(contrast(a, b) >= 3.0, "{a:?} on {b:?}: {}", contrast(a, b));
             }
         }

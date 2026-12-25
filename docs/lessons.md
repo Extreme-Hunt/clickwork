@@ -19,3 +19,6 @@
   winit does. Test keys with our own window in front as well.
 - A check for "it grows" says nothing about a window that opens at the right size in the wrong place.
 - Tests with real input fail when someone types. Wait until the PC has been quiet for a while (`GetLastInputInfo`).
+- Look at the window at the height of a laptop, with many steps, and with the longest messages. A window that fits its content
+  hides that the content doesn't fit the screen.
+- In a chain of commands, `a && b; c` runs c even if the check a says no. Scripts that send input wait for a quiet PC themselves.
