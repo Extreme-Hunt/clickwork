@@ -123,7 +123,7 @@ impl View {
     /// Why Start doesn't work.
     fn what_to_fix(&self) -> String {
         let setup = &self.settings.setup;
-        if setup.simple().is_some() {
+        if !self.list {
             return "First fix what is marked above".into();
         }
         let wrong = |id| self.problems.iter().any(|(of, _)| *of == Some(id));

@@ -1,6 +1,6 @@
 //! Changes to the list of steps, and going back on them.
 
-use crate::model::{Kind, Setup, Step};
+use crate::model::{Kind, Setup, Source, Step, Trigger};
 
 /// Where a step is: in order, in a group, or at the same time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,7 +140,10 @@ impl Setup {
         if let Some(place) = self.place(id)
             && self.is_beside(id) != beside
         {
-            let step = self.take(place);
+            let mut step = self.take(place);
+            if !beside {
+                only_by_user(&mut step);
+            }
             let end = if beside {
                 Place::Beside(self.beside.len())
             } else {
@@ -150,6 +153,40 @@ impl Setup {
         }
     }
 }
+
+/// A step in order can only wait for the user, not for the other steps.
+fn only_by_user(step: &mut Step) {
+    if step.end_on.source != Source::Me {
+        step.end_on = Trigger::default();
+    }
+}
+
+impl Setup {
+    /// Makes a setup from a file fit to be edited: every step gets a number of its own.
+    pub fn repair(&mut self) {
+        let mut used = vec![];
+        let groups = self.order.iter_mut().flat_map(|step| {
+            only_by_user(step);
+            step.steps.iter_mut().for_each(only_by_user);
+            let Step { id, steps, .. } = step;
+            std::iter::once(id).chain(steps.iter_mut().map(|step| &mut step.id))
+        });
+        let ids: Vec<&mut u32> =
+            groups.chain(self.beside.iter_mut().map(|step| &mut step.id)).collect();
+        let highest = ids.iter().map(|id| **id).filter(|id| *id < HIGHEST).max();
+        let mut next = highest.unwrap_or(0) + 1;
+        for id in ids {
+            if *id >= HIGHEST || used.contains(id) {
+                *id = next;
+                next += 1;
+            }
+            used.push(*id);
+        }
+    }
+}
+
+/// Far more than anyone needs, and far from where the numbers run out.
+const HIGHEST: u32 = 1 << 30;
 
 const MOST: usize = 100;
 
@@ -209,7 +246,6 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Source, Trigger};
 
     fn step(id: u32) -> Step {
         Step { id, ..Step::default() }
@@ -302,6 +338,21 @@ mod tests {
         setup.set_beside(6, false);
         setup.set_beside(1, false);
         assert_eq!(text(&setup), "1 2(3) 5 6 | 7 4");
+    }
+
+    #[test]
+    fn a_file_with_wrong_numbers_is_repaired() {
+        let mut setup = setup();
+        setup.repair();
+        assert_eq!(text(&setup), "1 2(3 4) 5 | 6 7", "nothing to repair");
+        setup.order[1].steps[0].id = 1;
+        setup.beside[0].id = u32::MAX;
+        setup.beside[1].id = 1;
+        setup.order[2].end_on.source = Source::Sequence;
+        setup.repair();
+        assert_eq!(text(&setup), "1 2(6 4) 5 | 7 8");
+        assert_eq!(setup.order[2].end_on, Trigger::default());
+        assert_eq!(setup.next_id(), 9);
     }
 
     #[test]

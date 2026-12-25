@@ -10,13 +10,13 @@ mod widgets;
 
 use crate::{
     edit::History,
-    model::{Combo, Kind, Problem, Setup, Step, fits_hotkey},
+    model::{Combo, Input, Kind, Problem, Setup, Source, Step, Trigger, fits_hotkey},
     platform::{key_name, on_screen},
     runner::{State, Status},
     store::Settings,
     words::parse_number,
 };
-use eframe::egui::{Align, Frame, Key, Layout, Margin, Modifiers, ScrollArea, Ui, vec2};
+use eframe::egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, ScrollArea, Ui, vec2};
 
 /// How wide the window is with one step, and with a list of steps.
 pub const WIDTH: f32 = 440.0;
@@ -95,6 +95,10 @@ pub struct View {
     /// The same for the small panel during a run.
     pub panel_height: f32,
     hotkey_refused: bool,
+    /// The list is shown, not the simple window.
+    list: bool,
+    /// The field that was typed in last.
+    typing: Option<Id>,
     /// The step that is being edited.
     selected: u32,
     /// The numbers in the fields belong to this step.
@@ -110,6 +114,8 @@ impl View {
             fields: Fields::new(&settings, &first),
             selected: first.id,
             history: History::new(settings.setup.clone()),
+            list: settings.setup.simple().is_none(),
+            typing: None,
             settings,
             status: Status::default(),
             choosing: None,
@@ -131,7 +137,7 @@ impl View {
 
     /// How wide the window has to be.
     pub fn width(&self) -> f32 {
-        if self.settings.setup.simple().is_some() { WIDTH } else { LIST_WIDTH }
+        if self.list { LIST_WIDTH } else { WIDTH }
     }
 
     /// Returns whether the key can be used.
@@ -145,7 +151,6 @@ impl View {
 
     /// The user pressed the key they were asked for.
     pub fn choose_key(&mut self, what: Choosing, combo: Combo) {
-        use crate::model::Input;
         let Some(step) = self.settings.setup.step_mut(self.selected) else { return };
         match what {
             Choosing::Key => step.combo = combo,
@@ -179,6 +184,10 @@ impl View {
         {
             self.select(first, &mut acts);
         }
+        // Not halfway through typing: the "1" of "15 rounds" would close the list.
+        let is_typing =
+            ui.memory(|memory| memory.focused()).is_some_and(|id| self.typing == Some(id));
+        self.list = self.settings.setup.simple().is_none() || self.list && is_typing;
         self.problems = self.settings.setup.problems(self.settings.hotkey);
         let fields = self.fields.clone();
         ui.painter().rect_filled(area, 0, theme::palette(ui).back);
@@ -186,10 +195,10 @@ impl View {
             Frame::new().inner_margin(Margin::same(MARGIN)).show(ui, |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     self.show_notice(ui);
-                    if self.settings.setup.simple().is_some() {
-                        self.show_simple(ui, &mut acts);
-                    } else {
+                    if self.list {
                         self.show_list_and_editor(ui, &mut acts);
+                    } else {
+                        self.show_simple(ui, &mut acts);
                     }
                 });
             });
@@ -198,7 +207,13 @@ impl View {
         // What is typed in one field is undone in one go.
         let typed = fields != self.fields;
         let field = ui.memory(|memory| memory.focused()).filter(|_| typed);
-        self.history.note(&self.settings.setup, field.map(|id| id.value()));
+        self.typing = field.or(self.typing);
+        // The fields of all steps are the same ones.
+        let field = field.map(|id| id.with(self.selected).value());
+        self.history.note(&self.settings.setup, field);
+        if self.choosing.is_some_and(|what| !self.can_choose(what)) {
+            acts.push(Act::CancelChoosing);
+        }
         acts
     }
 
@@ -230,6 +245,26 @@ impl View {
                 });
             }
         });
+    }
+
+    /// Whether the button for it is still there.
+    fn can_choose(&self, what: Choosing) -> bool {
+        let Some(step) = self.settings.setup.step(self.selected) else {
+            return what == Choosing::Hotkey;
+        };
+        let beside = self.settings.setup.is_beside(step.id);
+        let is_key = |trigger: &Trigger| {
+            step.triggers(beside).into_iter().any(|used| std::ptr::eq(used, trigger))
+                && matches!(trigger.source, Source::Me | Source::Sequence)
+                && !matches!(trigger.input, Some(Input::Button(_)))
+        };
+        match what {
+            Choosing::Hotkey => true,
+            Choosing::Key => step.kind == Kind::Key,
+            Choosing::Spot => step.kind == Kind::Mouse && step.fixed_spot,
+            Choosing::BeginTrigger => is_key(&step.begin_on),
+            Choosing::EndTrigger => is_key(&step.end_on),
+        }
     }
 
     fn select(&mut self, id: u32, acts: &mut Vec<Act>) {
@@ -313,8 +348,8 @@ fn combo_name(combo: &Combo) -> String {
     combo.keys().into_iter().map(key_name).collect::<Vec<_>>().join(" + ")
 }
 
-fn input_name(input: crate::model::Input) -> String {
-    use crate::model::{Button, Input};
+fn input_name(input: Input) -> String {
+    use crate::model::Button;
     match input {
         Input::Key(key) => key_name(key),
         Input::Button(Button::Left) => "left button".into(),

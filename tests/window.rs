@@ -306,7 +306,7 @@ fn a_group_and_a_step_at_the_same_time() {
     assert!(harness.state().view.ready().is_some());
 
     choose(&mut harness, "Add step at the same time", "Key press");
-    click(&mut harness, "Each round");
+    click(&mut harness, "Starts: Each round");
     let beside = &setup(&harness).beside[0];
     assert_eq!((beside.kind, beside.begin), (Kind::Key, Begin::Round));
     // Not the heading of the list.
@@ -322,12 +322,12 @@ fn a_trigger_is_chosen_and_explained() {
     let mut harness = open_with(Settings { setup: setup_, ..Settings::default() });
     click(&mut harness, "Step 2: Left click, Needs fixing");
     harness.get_by_label("Choose the key or button first.");
-    click(&mut harness, "Trigger key: none. Click to choose one");
+    click(&mut harness, "Starts: trigger key: none. Click to choose one");
     assert_eq!(harness.state().acts, [Act::Choose(Choosing::BeginTrigger)]);
     let key = Combo::plain(Key::new(0x21));
     harness.state_mut().view.choose_key(Choosing::BeginTrigger, key);
     harness.run_steps(3);
-    click(&mut harness, "Released");
+    click(&mut harness, "Starts: Released");
     let expected = Trigger {
         edge: Edge::Release,
         input: Some(Input::Key(Key::new(0x21))),
@@ -336,11 +336,11 @@ fn a_trigger_is_chosen_and_explained() {
     assert_eq!(setup(&harness).beside[0].begin_on, expected);
     assert!(harness.state().view.ready().is_some());
 
-    click(&mut harness, "A mouse button");
-    click(&mut harness, "Back");
+    click(&mut harness, "Starts: A mouse button");
+    click(&mut harness, "Starts: Back");
     let input = setup(&harness).beside[0].begin_on.input;
     assert_eq!(input, Some(Input::Button(Button::Back)));
-    click(&mut harness, "Step end");
+    click(&mut harness, "Starts: Step end");
     harness.get_by_label("Choose a step first.");
     assert_eq!(setup(&harness).beside[0].begin_on.source, Source::StepEnd);
 }
@@ -368,6 +368,69 @@ fn changes_are_undone_with_the_keyboard() {
         harness.run_steps(3);
     }
     assert_eq!(*setup(&harness), edited);
+}
+
+#[test]
+fn typing_in_two_steps_is_two_changes() {
+    let mut harness = open();
+    choose(&mut harness, "Add step", "Click");
+    click(&mut harness, "Step 1: Left click, 100 times");
+    type_into(&mut harness, "Every, in milliseconds", "200");
+    click(&mut harness, "Step 2: Left click, once");
+    type_into(&mut harness, "Every, in milliseconds", "300");
+    click(&mut harness, "Undo");
+    let intervals: Vec<_> = setup(&harness).order.iter().map(|step| step.interval_ms).collect();
+    assert_eq!(intervals, [200, 100]);
+}
+
+#[test]
+fn a_step_moved_into_the_order_can_always_be_fixed() {
+    let end_on = Trigger { source: Source::StepEnd, step: Some(1), ..Trigger::default() };
+    let step = Step { id: 2, until_trigger: true, end_on, end: Ends::Trigger, ..Step::default() };
+    let setup_ = Setup { beside: vec![step], ..Setup::default() };
+    let mut harness = open_with(Settings { setup: setup_, ..Settings::default() });
+    click(&mut harness, "Step 2: Left click, with the run");
+    harness.get_by_role_and_label(egui::accesskit::Role::RadioButton, "In order").click();
+    harness.run_steps(3);
+    harness.state_mut().view.choose_key(Choosing::EndTrigger, Combo::plain(Key::new(0x21)));
+    harness.run_steps(3);
+    assert!(harness.state().view.ready().is_some());
+}
+
+#[test]
+fn a_number_that_starts_with_1_can_be_typed_with_one_step_left() {
+    let setup_ = Setup { stop: StopRule::Rounds, rounds: 5, ..Setup::default() };
+    let mut harness = open_with(Settings { setup: setup_, ..Settings::default() });
+    harness.get_by_label("Number of rounds").focus();
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.key_press(egui::Key::Backspace);
+    for digit in ["1", "5"] {
+        harness.run_steps(2);
+        harness.get_by_label("Number of rounds").type_text(digit);
+    }
+    harness.run_steps(3);
+    assert_eq!(setup(&harness).rounds, 15);
+}
+
+#[test]
+fn choosing_a_key_ends_when_its_button_is_gone() {
+    let mut harness = open();
+    click(&mut harness, "Key");
+    harness.state_mut().view.choosing = Some(Choosing::Key);
+    harness.run_steps(2);
+    assert_eq!(harness.state().acts, []);
+    click(&mut harness, "Mouse");
+    assert!(harness.state().acts.contains(&Act::CancelChoosing));
+}
+
+#[test]
+fn a_hold_stays_a_hold_when_something_is_added_alongside() {
+    let mut harness = open();
+    click(&mut harness, "Hold down");
+    choose(&mut harness, "Add step", "Key press, alongside");
+    assert_eq!((setup(&harness).order.len(), setup(&harness).beside.len()), (0, 2));
+    assert!(harness.state().view.ready().is_some());
 }
 
 /// Everything at once: long names, all rows, warnings and problems.

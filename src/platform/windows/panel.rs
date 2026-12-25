@@ -1,9 +1,10 @@
 //! The window as a panel that stays on top without ever taking the keyboard from another app.
 
+use super::target::process_of;
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{
-        FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, SWP_NOACTIVATE,
+        FindWindowExW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE,
     },
 };
@@ -14,8 +15,15 @@ pub struct Panel(HWND);
 impl Panel {
     /// A click on the window with this title doesn't bring it to the front while `keep` is called.
     pub fn open(title: &str) -> Option<Self> {
-        let window = unsafe { FindWindowW(None, &HSTRING::from(title)) }.ok()?;
-        Some(Self(window))
+        let title = HSTRING::from(title);
+        let mut window = None;
+        // Another program may have a window with this title.
+        loop {
+            window = Some(unsafe { FindWindowExW(None, window, None, &title) }.ok()?);
+            if window.and_then(process_of) == Some(std::process::id()) {
+                return window.map(Self);
+            }
+        }
     }
 
     /// winit forgets the setting whenever it changes something about the window, so call this often.

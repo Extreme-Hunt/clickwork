@@ -117,14 +117,9 @@ impl Sender {
 
     /// Whether what this step holds was let go by a tap of the user.
     pub fn lost(&self, step: &Step) -> bool {
-        step.inputs().into_iter().any(|input| {
-            self.down.contains(&Command::press(input))
-                && !self.shared.contains(&input)
-                && match input {
-                    Input::Button(button) => !is_down(button_key(button)),
-                    Input::Key(key) => !key_is_down(key),
-                }
-        })
+        step.inputs()
+            .into_iter()
+            .any(|input| self.down.contains(&Command::press(input)) && !input_is_down(input))
     }
 
     /// The fixed spot that is being clicked now.
@@ -141,6 +136,16 @@ impl Sender {
     pub fn releases(&self) -> Vec<Command> {
         let mut releases = releases_of(&self.down);
         releases.push(Command::MoveBack);
+        releases
+    }
+
+    /// The same without what `keep` holds, and without moving the cursor away from it.
+    pub fn releases_except(&self, keep: &[Input]) -> Vec<Command> {
+        let mut releases = self.releases();
+        releases.retain(|command| match command {
+            Command::MoveBack => !keep.iter().any(|input| matches!(input, Input::Button(_))),
+            _ => !keep.iter().any(|input| Command::release(*input) == *command),
+        });
         releases
     }
 
@@ -189,6 +194,13 @@ fn physical(button: Button) -> Button {
         Button::Left if swapped => Button::Right,
         Button::Right if swapped => Button::Left,
         _ => button,
+    }
+}
+
+pub fn input_is_down(input: Input) -> bool {
+    match input {
+        Input::Button(button) => is_down(button_key(button)),
+        Input::Key(key) => key_is_down(key),
     }
 }
 
@@ -276,6 +288,23 @@ fn keyboard(key: Key, down: bool) -> INPUT {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_that_was_refused_is_told_from_what_is_still_held() {
+        let (a, b) = (Key::new(0x1E), Key::new(0x30));
+        let mut sender = Sender::default();
+        sender.down = vec![Command::KeyDown(a), Command::KeyDown(b)];
+        assert_eq!(
+            sender.releases_except(&[]),
+            [Command::KeyUp(b), Command::KeyUp(a), Command::MoveBack]
+        );
+        assert_eq!(
+            sender.releases_except(&[Input::Key(a), Input::Button(Button::Left)]),
+            [Command::KeyUp(b)]
+        );
+        // Nothing was really pressed, so nothing has to be released.
+        sender.down.clear();
+    }
 
     #[test]
     fn every_pixel_survives_the_conversion() {

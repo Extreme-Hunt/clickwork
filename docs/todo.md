@@ -1,6 +1,6 @@
 # Status
 
-Working on stage 2, steps: [plan](plans/2026-12-25-stage-2.md) on branch `stage-2`.
+Stage 2, steps, is built and waits for a try-out: [plan](plans/2026-12-25-stage-2.md) on branch `stage-2`.
 Stage 1, the simple window, is done: [plan](plans/2026-12-25-stage-1.md).
 Design: [Clickwork](plans/2026-12-24-design.md).
 
@@ -24,3 +24,16 @@ Known and left for later:
 - The rate beside "Every 1 ms" says 1,000 per second. About 750 is what Windows manages.
 - No log file yet.
 - Not tried: several screens, locking and sleep on a real PC, a run of more than a minute.
+
+## Review of stage 2
+
+An independent review found six important problems and nine smaller ones. All important ones and most others are fixed.
+Six of the fixes have a test that failed first. Two are only partly tested, because they need an administrator window:
+sending a refused release again, and noticing that the user let go of a trigger key there.
+
+Known and left for later:
+
+- With screens of different scaling, the window or panel can come back in another place.
+- A trigger key that is released in an administrator window is only noticed when that window made the run pause.
+- A step in order that is added to a hold: the hold then lasts 1 s, which has to be changed by hand.
+- Not tried: the panel over full-screen games, mouse triggers with swapped buttons, a screen reader.

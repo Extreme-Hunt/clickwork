@@ -4,7 +4,7 @@ use super::{
     Act, Choosing, GAP, View, combo_name, input_name, spot_is_gone,
     theme::palette,
     title, typed,
-    widgets::{ROW, button, choices, key_button, number, option, problem, row},
+    widgets::{ROW, button, choices, key_button, named_choices, number, option, problem, row},
 };
 use crate::{
     model::{
@@ -27,7 +27,7 @@ impl View {
             ui.label("There are no steps. Add one on the left.");
             return;
         };
-        let simple = self.settings.setup.simple().is_some();
+        let simple = !self.list;
         let beside = self.settings.setup.is_beside(step.id);
         if !simple && !self.show_tools(ui, &step, beside, acts) {
             return;
@@ -284,7 +284,7 @@ impl View {
                     (Begin::Round, "Each round"),
                     (Begin::Trigger, "On a trigger"),
                 ];
-                choices(ui, &mut step.begin, &begins);
+                named_choices(ui, "Starts", &mut step.begin, &begins);
             });
             if step.begin == Begin::Trigger {
                 self.show_trigger(ui, &mut step.begin_on, Choosing::BeginTrigger, true, acts);
@@ -299,7 +299,7 @@ impl View {
         ui.push_id("end", |ui| {
             row(ui, "Ends", |ui| {
                 let ends = [(false, "With the run"), (true, "On a trigger")];
-                choices(ui, &mut step.until_trigger, &ends);
+                named_choices(ui, "Ends", &mut step.until_trigger, &ends);
             });
             if step.until_trigger {
                 self.show_trigger(ui, &mut step.end_on, Choosing::EndTrigger, true, acts);
@@ -316,6 +316,8 @@ impl View {
         beside: bool,
         acts: &mut Vec<Act>,
     ) {
+        // Both can be there at once, so each says which one it is.
+        let group = if which == Choosing::BeginTrigger { "Starts" } else { "Ends" };
         if beside {
             row(ui, "When", |ui| {
                 let sources = [
@@ -324,7 +326,7 @@ impl View {
                     (Source::StepStart, "Step start"),
                     (Source::StepEnd, "Step end"),
                 ];
-                choices(ui, &mut trigger.source, &sources);
+                named_choices(ui, group, &mut trigger.source, &sources);
             });
         }
         if matches!(trigger.source, Source::StepStart | Source::StepEnd) {
@@ -333,7 +335,12 @@ impl View {
             let mut is_key = !matches!(trigger.input, Some(Input::Button(_)));
             let was_key = is_key;
             row(ui, if beside { "" } else { "When" }, |ui| {
-                choices(ui, &mut is_key, &[(true, "A key"), (false, "A mouse button")]);
+                named_choices(
+                    ui,
+                    group,
+                    &mut is_key,
+                    &[(true, "A key"), (false, "A mouse button")],
+                );
             });
             if is_key != was_key {
                 trigger.input = (!is_key).then_some(Input::Button(Button::Right));
@@ -347,7 +354,7 @@ impl View {
                         (Button::Back, "Back"),
                         (Button::Forward, "Forward"),
                     ];
-                    choices(ui, button, &buttons);
+                    named_choices(ui, group, button, &buttons);
                 });
             }
             row(ui, "", |ui| {
@@ -358,10 +365,18 @@ impl View {
                     };
                     let listening = self.choosing == Some(which);
                     let size = vec2(NARROW, ROW);
-                    show_key_choice(ui, acts, which, listening, size, "Trigger key", name);
+                    show_key_choice(
+                        ui,
+                        acts,
+                        which,
+                        listening,
+                        size,
+                        &format!("{group}: trigger key"),
+                        name,
+                    );
                 }
                 let edges = [(Edge::Press, "Pressed"), (Edge::Release, "Released")];
-                choices(ui, &mut trigger.edge, &edges);
+                named_choices(ui, group, &mut trigger.edge, &edges);
             });
         }
         let found = if which == Choosing::BeginTrigger {
@@ -385,14 +400,15 @@ impl View {
             .collect();
         let chosen = steps.iter().find(|(id, _)| Some(*id) == trigger.step);
         let text = chosen.map_or("Choose a step", |(_, name)| name);
-        ComboBox::from_id_salt(which as u8)
-            .width(ui.available_width())
-            .selected_text(text)
-            .show_ui(ui, |ui| {
-                for (id, name) in &steps {
-                    ui.selectable_value(&mut trigger.step, Some(*id), name);
-                }
-            });
+        let list = ComboBox::from_id_salt(which as u8).width(ui.available_width());
+        let list = list.selected_text(text).show_ui(ui, |ui| {
+            for (id, name) in &steps {
+                ui.selectable_value(&mut trigger.step, Some(*id), name);
+            }
+        });
+        let begins = which == Choosing::BeginTrigger;
+        let name = if begins { "Starts with which step" } else { "Ends with which step" };
+        ui.ctx().accesskit_node_builder(list.response.id, |node| node.set_label(name));
     }
 
     /// Things that work, but maybe not as expected.

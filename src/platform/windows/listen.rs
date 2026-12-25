@@ -4,11 +4,11 @@
 // The one thread_local here is const already, but clippy still asks for it on this toolchain.
 #![allow(clippy::missing_const_for_thread_local)]
 
-use super::{TAG, key_is_down, target, virtual_key};
+use super::{TAG, key_is_down, send::input_is_down, target, virtual_key};
 use crate::model::{Button, Combo, Edge, Input, Key};
 use std::{
     cell::RefCell,
-    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
     sync::{Mutex, PoisonError, mpsc},
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -43,6 +43,8 @@ pub enum Event {
 
 /// Keys that are down because the user pressed them: one bit for each key.
 static HELD: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+/// The same for mouse buttons, as long as a run waits for one.
+static HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// What the run waits for. Everything else that the user does is ignored.
 static WATCHED: Mutex<Vec<Input>> = Mutex::new(vec![]);
@@ -85,6 +87,36 @@ fn set_run(running: bool, watched: Vec<Input>) {
     RUNNING.store(running, Relaxed);
     // The listening thread has to set or remove the mouse hook itself.
     let _ = unsafe { PostThreadMessageW(LISTENER.load(Relaxed), WATCH, WPARAM(0), LPARAM(0)) };
+}
+
+/// What a run waits for and the user let go of without anyone telling us, as happens while an
+/// administrator window is in front.
+pub fn missed_releases() -> Vec<Input> {
+    let watched = WATCHED.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let missed = |input: &Input| {
+        let held = match *input {
+            Input::Key(key) => pressed_by_user(key),
+            Input::Button(button) => HELD_BUTTONS.load(Relaxed) & 1 << button as u8 != 0,
+        };
+        held && !input_is_down(*input)
+    };
+    let missed: Vec<Input> = watched.into_iter().filter(missed).collect();
+    for input in &missed {
+        match *input {
+            Input::Key(key) => set_held(key, false),
+            Input::Button(button) => set_button_held(button, false),
+        }
+    }
+    missed
+}
+
+fn set_button_held(button: Button, down: bool) {
+    let mask = 1 << button as u8;
+    if down {
+        HELD_BUTTONS.fetch_or(mask, Relaxed);
+    } else {
+        HELD_BUTTONS.fetch_and(!mask, Relaxed);
+    }
 }
 
 fn is_watched(input: Input) -> bool {
@@ -478,6 +510,7 @@ impl State {
             WM_XBUTTONUP => (side, Edge::Release),
             _ => return,
         };
+        set_button_held(button, edge == Edge::Press);
         if is_watched(Input::Button(button)) {
             (self.on_event)(Event::Input(Input::Button(button), edge));
         }
@@ -540,6 +573,7 @@ impl State {
 
     fn remove_mouse_hook(&mut self) {
         if let Some(hook) = self.mouse_hook.take() {
+            HELD_BUTTONS.store(0, Relaxed);
             let _ = unsafe { UnhookWindowsHookEx(hook) };
         }
     }

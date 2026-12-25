@@ -99,7 +99,10 @@ fn read(path: &Path) -> File {
             .and_then(|value| {
                 serde_json::from_value(if header.version < 2 { with_steps(value) } else { value })
             })
-            .map_or(File::Damaged, |settings| File::Good(Box::new(settings))),
+            .map_or(File::Damaged, |mut settings: Settings| {
+                settings.setup.repair();
+                File::Good(Box::new(settings))
+            }),
         Err(_) => File::Damaged,
     }
 }

@@ -231,7 +231,11 @@ impl App {
                 self.panel = Panel::open(&title());
                 ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
                 ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
-                if let Some((x, y)) = self.view.settings.panel {
+                let scale = ctx.pixels_per_point();
+                let is_there = |(x, y): &(f32, f32)| {
+                    platform::on_screen((((x + 20.0) * scale) as i32, ((y + 20.0) * scale) as i32))
+                };
+                if let Some((x, y)) = self.view.settings.panel.filter(is_there) {
                     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x, y)));
                 }
                 self.size = Vec2::ZERO;
@@ -271,7 +275,8 @@ impl App {
         });
         let highest = screen.map_or(f32::INFINITY, |size| size.y - 90.0);
         let size = vec2(self.view.width(), self.view.height.min(highest).round());
-        let wider = size.x - self.size.x;
+        // Not after a run, when the panel makes room for a window that has its own place.
+        let wider = if self.size.x > 0.0 { size.x - self.size.x } else { 0.0 };
         if size.y > 0.0 && size != self.size {
             self.size = size;
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
@@ -318,7 +323,8 @@ impl eframe::App for App {
             self.act(act, &ctx);
         }
         self.show_panel(&ctx, panel);
-        if !panel {
+        // Coming back from the panel takes a frame, in which the place is still that of the panel.
+        if !panel && self.closing.is_none() {
             self.place(&ctx);
             if idle && !was_idle && !ctx.input(|i| i.focused) {
                 let attention = UserAttentionType::Informational;

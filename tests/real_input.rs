@@ -23,7 +23,11 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
     System::LibraryLoader::GetModuleHandleW,
-    UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{
+        HiDpi::{GetDpiForSystem, GetDpiForWindow},
+        Input::KeyboardAndMouse::*,
+        WindowsAndMessaging::*,
+    },
 };
 use windows::core::{BOOL, w};
 
@@ -710,6 +714,46 @@ fn a_step_runs_while_the_user_holds_a_key() {
     window.assert_silent();
 }
 
+#[test]
+#[ignore = "presses keys"]
+fn a_hold_goes_on_after_the_user_lets_go_of_the_same_key() {
+    let (_window, _sender) = Window::open_focused();
+    let mut setup = while_held(Input::Key(F13), Step { action: Action::Hold, ..key_step(F13) });
+    setup.beside[0].end_on.edge = Edge::Press;
+    let (_runner, _listener) = run_with_triggers("lock", setup);
+    user_key(F13, true);
+    sleep(ms(100));
+    user_key(F13, false);
+    sleep(ms(200));
+    assert!(is_down(VK_F13), "it is still held");
+    user_key(F13, true);
+    user_key(F13, false);
+    sleep(ms(200));
+    assert!(!is_down(VK_F13), "the second press ended it");
+}
+
+#[test]
+#[ignore = "presses keys"]
+fn a_release_that_was_missed_is_noticed_later() {
+    let (_window, _sender) = Window::open_focused();
+    let (_listener, received) = listen(F6);
+    let watched = Input::Key(F13);
+    platform::run_started(vec![watched]);
+    user_key(F13, true);
+    assert_eq!(platform::missed_releases(), []);
+    // Released where Clickwork couldn't see it, as in an administrator window.
+    let flags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+    let ki = KEYBDINPUT { wScan: F13.scan, dwFlags: flags, dwExtraInfo: TAG, ..Default::default() };
+    send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } });
+    assert_eq!(platform::missed_releases(), [watched]);
+    assert_eq!(platform::missed_releases(), []);
+    user_key(F13, true);
+    user_key(F13, false);
+    platform::run_ended();
+    let press = Event::Input(watched, Edge::Press);
+    assert_eq!(events(&received), [press, press, Event::Input(watched, Edge::Release)]);
+}
+
 /// Fast clicks while holding the left button: the step presses what the user is holding.
 #[test]
 #[ignore = "moves the mouse"]
@@ -832,9 +876,13 @@ fn the_running_panel_never_takes_the_focus() {
     const F14: Key = Key::new(0x65);
     let (window, mut sender) = Window::open_focused();
     let folder = folder("panel");
+    // At the right edge of the screen, where the window itself wouldn't fit.
+    let (width, dpi) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetDpiForSystem()) };
+    let x = width * 96 / dpi as i32 - 490;
     let settings = r#"{"version":1,"hotkey":{"scan":101,"extended":false},"window":[900,60],
-        "panel":[700,400],"setup":{"device":"Key","interval_ms":50,"combo":{"ctrl":false,
-        "shift":false,"alt":false,"win":false,"key":{"scan":100,"extended":false}}}}"#;
+        "panel":[PANEL,400],"setup":{"device":"Key","interval_ms":50,"combo":{"ctrl":false,
+        "shift":false,"alt":false,"win":false,"key":{"scan":100,"extended":false}}}}"#
+        .replace("PANEL", &x.to_string());
     fs::write(folder.join("settings.json"), settings).unwrap();
     let mut app = Process::new(env!("CARGO_BIN_EXE_clickwork"));
     let mut app = app.env("CLICKWORK_DIR", &folder).spawn().unwrap();

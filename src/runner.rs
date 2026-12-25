@@ -4,7 +4,9 @@
 use crate::{
     engine::{Command, Engine, Next, Progress},
     model::{Edge, Input, Setup, Step},
-    platform::{Alarm, Blocked, Clock, Sender, Target, cursor, run_ended, run_started},
+    platform::{
+        Alarm, Blocked, Clock, Sender, Target, cursor, missed_releases, run_ended, run_started,
+    },
 };
 use std::{
     fs,
@@ -195,6 +197,7 @@ impl Runner {
             target: Target::default(),
             note,
             noted: false,
+            unsent: false,
         };
         let thread =
             std::thread::Builder::new().name("runner".into()).spawn(move || worker.work())?;
@@ -227,6 +230,8 @@ struct Worker {
     target: Target,
     note: PathBuf,
     noted: bool,
+    /// Windows didn't take a release, so it has to be sent again.
+    unsent: bool,
 }
 
 impl Worker {
@@ -280,6 +285,7 @@ impl Worker {
         let mut engine = Engine::new(setup);
         // The step that something is in the way of.
         let mut waiting: Option<Step> = None;
+        let mut deaf = false;
         loop {
             if let Some(end) = self.stopped() {
                 engine.stop();
@@ -293,6 +299,10 @@ impl Worker {
                 order.paused
             };
             let now = start.elapsed();
+            if self.unsent {
+                let held: Vec<Input> = engine.holding().flat_map(Step::inputs).collect();
+                self.send_releases(&self.sender.releases_except(&held));
+            }
             if paused {
                 engine.pause(now);
                 self.release();
@@ -313,6 +323,8 @@ impl Worker {
             };
             if let Some(blocked) = blocked {
                 engine.pause(now);
+                // Windows tells us nothing about the user's keys meanwhile.
+                deaf |= matches!(blocked, Blocked::Admin | Blocked::Refused);
                 self.release();
                 self.set_progress(engine.progress());
                 self.set_state(State::Waiting(blocked), None);
@@ -322,6 +334,11 @@ impl Worker {
             // Does nothing unless something was paused or lost.
             if held.iter().any(|step| step.holds() && self.sender.lost(step)) {
                 engine.pause(now);
+            }
+            if std::mem::take(&mut deaf) {
+                for input in missed_releases() {
+                    engine.input(input, Edge::Release);
+                }
             }
             if engine.is_paused() {
                 waiting = None;
@@ -349,13 +366,15 @@ impl Worker {
                 }
                 Next::Refused => continue,
                 Next::WaitUntil(time) => {
-                    let time = if held.is_empty() { time } else { time.min(now + LOOK_AGAIN) };
+                    let look = !held.is_empty() || self.unsent;
+                    let time = if look { time.min(now + LOOK_AGAIN) } else { time };
                     self.set_progress(engine.progress());
                     self.clock.wait(time.saturating_sub(start.elapsed()));
                 }
                 Next::WaitForUser => {
                     self.set_progress(engine.progress());
-                    self.rest(if held.is_empty() { Duration::MAX } else { LOOK_AGAIN });
+                    let look = !held.is_empty() || self.unsent;
+                    self.rest(if look { LOOK_AGAIN } else { Duration::MAX });
                 }
                 Next::Done => {
                     self.set_progress(engine.progress());
@@ -400,9 +419,7 @@ impl Worker {
     fn send_releases(&mut self, commands: &[Command]) {
         let button = commands.iter().any(|c| matches!(c, Command::MouseUp(_)));
         let mouse = button.then(|| self.sender.spot().or_else(cursor)).flatten();
-        if !self.target.ignores(mouse) {
-            self.sender.send(commands);
-        }
+        self.unsent = self.target.ignores(mouse) || !self.sender.send(commands);
     }
 
     fn remove_note(&mut self) {

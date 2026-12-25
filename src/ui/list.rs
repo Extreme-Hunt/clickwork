@@ -185,7 +185,7 @@ impl View {
 
     /// The button that adds a step in order, and in the simple window also one at the same time.
     pub(super) fn show_add_step(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let simple = self.settings.setup.simple().is_some();
+        let simple = !self.list;
         menu(ui, "Add step", |ui| {
             if simple {
                 ui.label("After this one");
@@ -202,7 +202,12 @@ impl View {
                 ui.push_id("beside", |ui| {
                     for (name, kind) in &KINDS[..2] {
                         if ui.button(format!("{name}, alongside")).clicked() {
-                            let id = self.settings.setup.add_beside(new_step(*kind));
+                            let setup = &mut self.settings.setup;
+                            // In order, the hold would last for a time only.
+                            if setup.simple().is_some_and(|step| step.holds()) {
+                                setup.set_beside(self.selected, true);
+                            }
+                            let id = setup.add_beside(new_step(*kind));
                             self.select(id, acts);
                         }
                     }

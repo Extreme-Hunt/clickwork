@@ -7,7 +7,7 @@ mod target;
 
 pub use clock::{Alarm, Clock};
 pub use instance::{Instance, restart_as_admin};
-pub use listen::{Event, Listener, run_ended, run_started};
+pub use listen::{Event, Listener, missed_releases, run_ended, run_started};
 pub use panel::Panel;
 pub use send::{Sender, TAG, cursor};
 pub use target::{Target, on_screen};
