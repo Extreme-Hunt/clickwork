@@ -620,9 +620,13 @@ fn going_back_to_how_it_was_saved_shows_those_numbers() {
 #[test]
 fn another_setup_never_gets_a_key_that_was_asked_for_this_one() {
     let mut harness = open_two();
+    // Both have a key, or it would end because there is nothing to choose.
+    click(&mut harness, "Press with: Key");
+    choose(&mut harness, "Setup: Fishing", "Mining");
     click(&mut harness, "Press with: Key");
     harness.state_mut().view.choosing = Some(Choosing::Key);
-    choose(&mut harness, "Setup: Fishing", "Mining");
+    harness.state_mut().acts.clear();
+    choose(&mut harness, "Setup: Mining", "Fishing, changed");
     assert!(harness.state().acts.contains(&Act::CancelChoosing));
 }
 
