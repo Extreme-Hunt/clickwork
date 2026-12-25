@@ -3,7 +3,7 @@
 use super::{
     Act, View,
     theme::{focus_ring, palette},
-    widgets::{ROW, button, menu},
+    widgets::{ROW, button, entry, menu},
 };
 use crate::{
     edit::History,
@@ -45,7 +45,9 @@ impl View {
     fn show_setup_menu(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let library = &self.settings.library;
         let name = library.current().map(|named| named.name.clone());
-        let shown = name.as_deref().map_or("New setup".into(), |name| short(name, 20));
+        let shown = name
+            .as_deref()
+            .map_or("New setup".into(), |name| format!("Setup: {}", short(name, 16)));
         // Behind the names in the menu, so that nothing changes while it is drawn.
         let mut open = None;
         let entries: Vec<(usize, String, bool)> = library
@@ -75,28 +77,28 @@ impl View {
                 });
                 ui.separator();
             }
-            if ui.button("New").clicked() {
+            if entry(ui, "New") {
                 self.change_setup(acts, |view| {
                     view.settings.library.open_new(&mut view.settings.setup);
                 });
             }
-            if ui.button("Save as…").clicked() {
+            if entry(ui, "Save as…") {
                 self.ask_name(false);
             }
             if name.is_some() {
-                if ui.button("Rename…").clicked() {
+                if entry(ui, "Rename…") {
                     self.ask_name(true);
                 }
-                if ui.button("Duplicate").clicked() {
+                if entry(ui, "Duplicate") {
                     self.settings.library.duplicate(&self.settings.setup);
                 }
                 let changed = self.settings.library.is_changed(&self.settings.setup);
-                if changed && ui.button("Go back to how it was saved").clicked() {
+                if changed && entry(ui, "Go back to how it was saved") {
                     // This one can be undone, as it is the same setup.
                     self.settings.library.revert(&mut self.settings.setup);
                     self.refresh_fields();
                 }
-                if ui.button("Delete").clicked() {
+                if entry(ui, "Delete") {
                     self.change_setup(acts, |view| {
                         let deleted = view.settings.library.delete(&mut view.settings.setup);
                         view.deleted.extend(deleted);
@@ -104,7 +106,7 @@ impl View {
                 }
             }
             if let Some(last) = self.deleted.last()
-                && ui.button(format!("Bring back “{}”", short(&last.name, 30))).clicked()
+                && entry(ui, format!("Bring back “{}”", short(&last.name, 30)))
             {
                 let last = self.deleted.pop();
                 self.insert(last.into_iter().collect(), acts);
@@ -127,19 +129,20 @@ impl View {
                 let can =
                     act != Act::Export { all: true } || !self.settings.library.setups.is_empty();
                 if ui.add_enabled(can, Button::new(name)).clicked() {
+                    ui.close();
                     acts.push(act);
                 }
             }
             ui.separator();
             if crate::update::is_possible() {
-                if ui.button("Check for updates").clicked() {
+                if entry(ui, "Check for updates") {
                     acts.push(Act::CheckForUpdate);
                 }
                 let daily = &mut self.settings.look_for_updates;
                 ui.checkbox(daily, "Check once a day");
                 ui.separator();
             }
-            if ui.button("Open the log").clicked() {
+            if entry(ui, "Open the log") {
                 acts.push(Act::OpenLog);
             }
             ui.label(

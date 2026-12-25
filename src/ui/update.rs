@@ -30,7 +30,7 @@ impl View {
                 ui.label("Looking for a new version…");
                 return;
             }
-            Update::Found(new) => (format!("Clickwork {} is there", new.version), &new.notes),
+            Update::Found(new) => (format!("Clickwork {} is available", new.version), &new.notes),
             Update::Loading(new, part) => {
                 let percent = (part * 100.0) as u32;
                 (format!("Getting Clickwork {}: {percent} %", new.version), &new.notes)

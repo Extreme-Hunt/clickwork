@@ -445,11 +445,11 @@ fn a_setup_is_saved_changed_and_opened_again() {
     assert!(harness.query_by_label("Not saved").is_none());
     click(&mut harness, "Double");
     harness.get_by_label("Not saved");
-    choose(&mut harness, "Mining", "New");
+    choose(&mut harness, "Setup: Mining", "New");
     assert_eq!(*setup(&harness), Setup::default());
     choose(&mut harness, "New setup", "Mining, not saved");
     assert_eq!((only(&harness).button, only(&harness).clicks), (Button::Right, 2));
-    choose(&mut harness, "Mining", "Go back to how it was saved");
+    choose(&mut harness, "Setup: Mining", "Go back to how it was saved");
     assert_eq!(only(&harness).clicks, 1);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run_steps(3);
@@ -465,17 +465,17 @@ fn a_name_that_is_taken_is_refused() {
     choose(&mut harness, "New setup", "Save as…");
     type_into(&mut harness, "Name of the setup", "Mining");
     click(&mut harness, "Save");
-    choose(&mut harness, "Mining", "Save as…");
+    choose(&mut harness, "Setup: Mining", "Save as…");
     harness.get_by_label("There is already a setup with this name.");
     harness.key_press(egui::Key::Enter);
     harness.run_steps(3);
     harness.get_by_label("Name of the setup");
     type_into(&mut harness, "Name of the setup", "Fishing");
     click(&mut harness, "Save");
-    choose(&mut harness, "Fishing", "Rename…");
+    choose(&mut harness, "Setup: Fishing", "Rename…");
     type_into(&mut harness, "Name of the setup", "Cooking");
     click(&mut harness, "Rename");
-    choose(&mut harness, "Cooking", "Rename…");
+    choose(&mut harness, "Setup: Cooking", "Rename…");
     harness.key_press(egui::Key::Escape);
     harness.run_steps(3);
     let names = |harness: &Harness<Test>| {
@@ -483,9 +483,9 @@ fn a_name_that_is_taken_is_refused() {
         setups.iter().map(|named| named.name.clone()).collect::<Vec<_>>()
     };
     assert_eq!(names(&harness), ["Mining", "Cooking"]);
-    choose(&mut harness, "Cooking", "Delete");
+    choose(&mut harness, "Setup: Cooking", "Delete");
     assert_eq!(names(&harness), ["Mining"]);
-    choose(&mut harness, "Mining", "Bring back “Cooking”");
+    choose(&mut harness, "Setup: Mining", "Bring back “Cooking”");
     assert_eq!(names(&harness), ["Mining", "Cooking"]);
 }
 

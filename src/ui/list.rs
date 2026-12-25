@@ -4,7 +4,7 @@ use super::{
     Act, GAP, View, input_name, spot_is_gone,
     theme::{ON_ACTION, RUNNING, bold, focus_ring, palette},
     title,
-    widgets::{button, menu},
+    widgets::{button, entry, menu},
 };
 use crate::{
     model::{Begin, End, Kind, Problem, Source, Step, Trigger},
@@ -67,7 +67,7 @@ impl View {
         ui.add_enabled_ui(!self.trying, |ui| {
             menu(ui, "Add step at the same time", |ui| {
                 for (name, kind) in &KINDS[..2] {
-                    if ui.button(*name).clicked() {
+                    if entry(ui, *name) {
                         let id = self.settings.setup.add_beside(new_step(*kind));
                         self.select(id, acts);
                     }
@@ -191,7 +191,7 @@ impl View {
                 ui.label("After this one");
             }
             for (name, kind) in KINDS {
-                if ui.button(name).clicked() {
+                if entry(ui, name) {
                     let id = self.settings.setup.add(new_step(kind), self.selected);
                     self.select(id, acts);
                 }
@@ -220,7 +220,7 @@ impl View {
         ui.add_enabled_ui(!self.trying, |ui| {
             menu(ui, "Add to group", |ui| {
                 for (name, kind) in &KINDS[..3] {
-                    if ui.button(*name).clicked()
+                    if entry(ui, *name)
                         && let Some(id) = self.settings.setup.add_to_group(new_step(*kind), group)
                     {
                         self.select(id, acts);

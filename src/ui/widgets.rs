@@ -176,6 +176,15 @@ pub fn menu(ui: &mut Ui, name: &str, entries: impl FnOnce(&mut Ui)) {
     }
 }
 
+/// One of the things in a menu. Closes the menu, also when it is chosen without the mouse.
+pub fn entry(ui: &mut Ui, name: impl Into<String>) -> bool {
+    let chosen = ui.button(name.into()).clicked();
+    if chosen {
+        ui.close();
+    }
+    chosen
+}
+
 /// A key to click on, to choose another one. `label` is what a screen reader says.
 pub fn key_button(ui: &mut Ui, size: Vec2, name: &str, label: &str, listening: bool) -> Response {
     let colors = palette(ui);
