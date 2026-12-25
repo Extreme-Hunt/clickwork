@@ -3,14 +3,16 @@
 use super::{
     Act, Update, View,
     theme::{focus_ring, palette},
-    widgets::{ROW, button, entry, menu},
+    widgets::{ENTRY_MARGIN, ROW, button, entry, menu, wide_row},
 };
 use crate::{
     edit::History,
     library::{LONGEST_NAME, Named, clean},
     model::Setup,
 };
-use eframe::egui::{Align, Button, Id, Key, Layout, RichText, ScrollArea, TextEdit, Ui, vec2};
+use eframe::egui::{
+    Align, Button, Color32, Id, Key, Layout, RichText, ScrollArea, TextEdit, TextStyle, Ui, vec2,
+};
 
 /// The user is typing a name.
 pub(super) struct Naming {
@@ -39,6 +41,17 @@ impl View {
                 if ui.add_enabled_ui(changed, |ui| button(ui, "Save")).inner.clicked() {
                     self.save();
                 }
+                // The simple window has no room for them, and has them in the menu.
+                if self.list {
+                    let can = self.history.can_redo();
+                    if ui.add_enabled_ui(can, |ui| button(ui, "Redo")).inner.clicked() {
+                        self.go_to(History::redo);
+                    }
+                    let can = self.history.can_undo();
+                    if ui.add_enabled_ui(can, |ui| button(ui, "Undo")).inner.clicked() {
+                        self.go_to(History::undo);
+                    }
+                }
             });
         });
     }
@@ -46,9 +59,11 @@ impl View {
     fn show_setup_menu(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let library = &self.settings.library;
         let name = library.current().map(|named| named.name.clone());
+        // The simple window has less room beside the buttons.
+        let room = if self.list { 300.0 } else { 160.0 };
         let shown = name
             .as_deref()
-            .map_or("New setup".into(), |name| format!("Setup: {}", short(name, 16)));
+            .map_or("Unnamed setup".into(), |name| fitting(ui, &format!("Setup: {name}"), room));
         // Behind the names in the menu, so that nothing changes while it is drawn.
         let mut open = None;
         let entries: Vec<(usize, String, bool)> = library
@@ -163,10 +178,12 @@ impl View {
             if entry(ui, "Open the log") {
                 acts.push(Act::OpenLog);
             }
-            ui.label(
-                RichText::new(concat!("Clickwork ", env!("CARGO_PKG_VERSION")))
-                    .color(palette(ui).quiet),
-            );
+            let version = concat!("Clickwork ", env!("CARGO_PKG_VERSION"));
+            ui.horizontal(|ui| {
+                // Below the text of the entries.
+                ui.add_space(ENTRY_MARGIN);
+                ui.label(RichText::new(version).color(palette(ui).quiet));
+            });
         });
     }
 
@@ -177,34 +194,32 @@ impl View {
         let taken = self.settings.library.is_taken(&name, naming.rename);
         let good = !taken && !naming.text.trim().is_empty();
         let (mut done, mut cancel) = (false, false);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                cancel = button(ui, "Cancel").clicked();
-                let verb = if naming.rename { "Rename" } else { "Save" };
-                done = ui.add_enabled_ui(good, |ui| button(ui, verb)).inner.clicked();
-                let width = ui.available_width().min(400.0);
-                let field = TextEdit::singleline(&mut naming.text)
-                    .id(Id::unique(label))
-                    .hint_text(label)
-                    .char_limit(LONGEST_NAME)
-                    .margin(vec2(10.0, 8.0))
-                    .min_size(vec2(width, ROW));
-                let response = ui.add_sized([width, ROW], field);
-                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
-                if std::mem::take(&mut naming.fresh) {
+        wide_row(ui, "Name", 44.0, |ui| {
+            // What the two buttons after it need.
+            let width = (ui.available_width() - 170.0).min(400.0);
+            let field = TextEdit::singleline(&mut naming.text)
+                .id(Id::unique(label))
+                .char_limit(LONGEST_NAME)
+                .margin(vec2(10.0, 8.0))
+                .min_size(vec2(width, ROW));
+            let response = ui.add_sized([width, ROW], field);
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+            if std::mem::take(&mut naming.fresh) {
+                response.request_focus();
+            }
+            if response.has_focus() {
+                focus_ring(ui, response.rect, palette(ui).accent, 8);
+            }
+            if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                done |= good;
+                if !good {
                     response.request_focus();
                 }
-                if response.has_focus() {
-                    focus_ring(ui, response.rect, palette(ui).accent, 8);
-                }
-                if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                    done |= good;
-                    if !good {
-                        response.request_focus();
-                    }
-                }
-                cancel |= ui.input(|input| input.key_pressed(Key::Escape));
-            });
+            }
+            cancel |= ui.input(|input| input.key_pressed(Key::Escape));
+            let verb = if naming.rename { "Rename" } else { "Save" };
+            done |= ui.add_enabled_ui(good, |ui| button(ui, verb)).inner.clicked();
+            cancel |= button(ui, "Cancel").clicked();
         });
         if taken {
             let text = "There is already a setup with this name.";
@@ -254,6 +269,7 @@ impl View {
         self.history = History::new(self.settings.setup.clone());
         self.selected =
             self.settings.setup.steps().next().map(|(step, _)| step.id).unwrap_or_default();
+        (self.reveal, self.to_top) = (true, true);
         self.refresh_fields();
     }
 
@@ -284,6 +300,22 @@ impl View {
         let name = library.current().map_or("Setup", |named| &named.name);
         vec![(name.into(), self.settings.setup.clone())]
     }
+}
+
+/// The name, or as much of it as is not wider than `room`.
+fn fitting(ui: &Ui, name: &str, room: f32) -> String {
+    let font = TextStyle::Button.resolve(ui.style());
+    let width = |text: &str| {
+        ui.painter().layout_no_wrap(text.into(), font.clone(), Color32::WHITE).size().x
+    };
+    let mut shown = name.to_owned();
+    for length in (2..=name.chars().count()).rev() {
+        if width(&shown) <= room {
+            break;
+        }
+        shown = short(name, length - 1);
+    }
+    shown
 }
 
 fn short(name: &str, longest: usize) -> String {

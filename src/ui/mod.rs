@@ -20,9 +20,12 @@ use crate::{
     store::Settings,
     words::parse_number,
 };
-use eframe::egui::{Align, Frame, Id, Key, Layout, Margin, Modifiers, ScrollArea, Ui, vec2};
+use eframe::egui::{
+    Align, Frame, Id, Key, Layout, Margin, Modifiers, Rect, ScrollArea, Ui, UiBuilder, pos2, vec2,
+};
 use std::collections::HashMap;
 pub use update::Update;
+use widgets::ROW;
 
 /// How wide the window is with one step, and with a list of steps.
 pub const WIDTH: f32 = 440.0;
@@ -31,6 +34,12 @@ pub const PANEL_WIDTH: f32 = 480.0;
 const COLUMN: f32 = 400.0;
 const MARGIN: i8 = 20;
 const PANEL_MARGIN: i8 = 14;
+/// Between the two columns.
+const BETWEEN: f32 = LIST_WIDTH - 2.0 * COLUMN - 2.0 * MARGIN as f32;
+/// How much of the middle stays in sight below long messages.
+const LEAST: f32 = 160.0;
+/// Room around what scrolls, for the ring of the keyboard focus and the scroll bar.
+const RING: f32 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -115,6 +124,16 @@ pub struct View {
     pub trying: bool,
     /// How high the window has to be to show everything.
     pub height: f32,
+    /// How high the part at the bottom is, which is always in sight.
+    run_height: f32,
+    /// The selected step may be out of sight in the list.
+    reveal: bool,
+    /// Something else is in the editor, so it begins at its top.
+    to_top: bool,
+    /// The running step that the list has scrolled to.
+    followed: Option<u32>,
+    /// The step with the keyboard focus was removed, and there is no other one in a list.
+    focus_add: bool,
     /// The same for the small panel during a run.
     pub panel_height: f32,
     hotkey_refused: bool,
@@ -159,6 +178,11 @@ impl View {
             deleted: vec![],
             trying: false,
             height: 0.0,
+            run_height: 0.0,
+            reveal: false,
+            to_top: false,
+            followed: None,
+            focus_add: false,
             panel_height: 0.0,
             hotkey_refused: false,
             problems: vec![],
@@ -249,22 +273,7 @@ impl View {
         self.problems = self.settings.setup.problems(self.settings.hotkey);
         let fields = self.fields.clone();
         ui.painter().rect_filled(area, 0, theme::palette(ui).back);
-        let output = ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            Frame::new().inner_margin(Margin::same(MARGIN)).show(ui, |ui| {
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    self.show_notice(ui);
-                    ui.add_enabled_ui(!self.trying, |ui| self.show_update(ui, &mut acts));
-                    ui.add_enabled_ui(!self.trying, |ui| self.show_header(ui, &mut acts));
-                    ui.add_space(GAP);
-                    if self.list {
-                        self.show_list_and_editor(ui, &mut acts);
-                    } else {
-                        self.show_simple(ui, &mut acts);
-                    }
-                });
-            });
-        });
-        self.height = output.content_size.y;
+        self.show_parts(ui, area, &mut acts);
         // What is typed in one field is undone in one go.
         let typed = fields != self.fields;
         let field = ui.memory(|memory| memory.focused()).filter(|_| typed);
@@ -289,34 +298,81 @@ impl View {
         self.fonts.cover(ui.ctx(), keys.iter().map(String::as_str));
     }
 
-    /// One step: everything about it below each other.
-    fn show_simple(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        self.show_editor(ui, acts);
-        ui.add_space(GAP);
-        self.show_start(ui, acts);
-        ui.add_space(GAP);
-        self.show_options(ui, acts);
-        ui.add_space(GAP);
-        self.show_add_step(ui, acts);
-    }
-
-    /// The list on the left, and the selected step on the right.
-    fn show_list_and_editor(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = LIST_WIDTH - 2.0 * COLUMN - 2.0 * f32::from(MARGIN);
-            for right in [false, true] {
-                let layout = Layout::top_down(Align::Min);
-                ui.allocate_ui_with_layout(vec2(COLUMN, 0.0), layout, |ui| {
+    /// The setup at the top, how it runs at the bottom, and between them what it does. Only that
+    /// scrolls, so that Start is always in sight.
+    fn show_parts(&mut self, ui: &mut Ui, area: Rect, acts: &mut Vec<Act>) {
+        let margin = f32::from(MARGIN);
+        let inside = area.shrink(margin);
+        // Longer messages scroll on a small screen, so that there is room for the rest.
+        let room = inside.height() - self.run_height - 2.0 * margin - ROW - GAP - LEAST;
+        let mut hidden = 0.0;
+        let mut below = inside;
+        if self.notice.is_some() || self.news.is_some() || self.update != Update::None {
+            // Wider, so that the scroll bar is beside it.
+            let area = inside.expand2(vec2(RING, 0.0));
+            let messages = part(ui, area, |ui| {
+                let scroll = ScrollArea::vertical().max_height(room.max(2.0 * ROW));
+                let output = scroll.min_scrolled_height(0.0).show(ui, |ui| {
+                    Frame::new().inner_margin(Margin::symmetric(RING as i8, 0)).show(ui, |ui| {
+                        self.show_notice(ui);
+                        if self.update != Update::None {
+                            ui.add_enabled_ui(!self.trying, |ui| self.show_update(ui, acts));
+                        }
+                    });
+                });
+                hidden = output.content_size.y - output.inner_rect.height();
+            });
+            below.min.y = messages.bottom() + GAP;
+        }
+        let header = part(ui, below, |ui| {
+            ui.add_enabled_ui(!self.trying, |ui| self.show_header(ui, acts));
+        });
+        let top = inside.with_max_y(header.bottom());
+        // The height from the frame before, because the keyboard goes through it last.
+        let split = (inside.bottom() - self.run_height - margin).max(top.bottom() + margin);
+        let middle = Rect::from_min_max(
+            pos2(inside.left(), top.bottom() + margin - RING),
+            pos2(inside.right(), split),
+        );
+        let columns = if self.list { 2 } else { 1 };
+        let mut content = 0.0_f32;
+        for column in 0..columns {
+            let left = middle.left() + column as f32 * (COLUMN + BETWEEN);
+            let place = Rect::from_x_y_ranges(left - RING..=left + COLUMN + RING, middle.y_range());
+            let mut ui = ui.new_child(UiBuilder::new().max_rect(place).id_salt(("part", column)));
+            let is_editor = column == columns - 1;
+            let mut scroll = ScrollArea::vertical().auto_shrink([false, false]);
+            scroll = scroll.id_salt((column, self.list)).min_scrolled_height(0.0);
+            if is_editor && std::mem::take(&mut self.to_top) {
+                scroll = scroll.vertical_scroll_offset(0.0);
+            }
+            let output = scroll.show(&mut ui, |ui| {
+                Frame::new().inner_margin(Margin::same(RING as i8)).show(ui, |ui| {
                     ui.set_width(COLUMN);
-                    ui.spacing_mut().item_spacing.x = GAP;
-                    if right {
-                        ui.add_enabled_ui(!self.trying, |ui| self.show_editor(ui, acts));
-                    } else {
-                        self.show_list(ui, acts);
+                    match (self.list, column) {
+                        (true, 0) => self.show_list(ui, acts),
+                        (true, _) => {
+                            ui.add_enabled_ui(!self.trying, |ui| self.show_editor(ui, acts));
+                        }
+                        _ => {
+                            self.show_editor(ui, acts);
+                            ui.add_space(GAP);
+                            self.show_add_step(ui, acts);
+                        }
                     }
                 });
-            }
-        });
+            });
+            content = content.max(output.content_size.y);
+        }
+        let line = ui.visuals().widgets.noninteractive.bg_stroke;
+        ui.painter().hline(area.x_range(), split, line);
+        let bottom = Rect::from_min_max(pos2(inside.left(), split + margin), inside.max);
+        let run = part(ui, bottom, |ui| self.show_run(ui, acts)).height();
+        if (run - self.run_height).abs() > 0.1 {
+            self.run_height = run;
+            ui.ctx().request_repaint();
+        }
+        self.height = 4.0 * margin - RING + top.height() + hidden + content + run;
     }
 
     /// Whether the button for it is still there.
@@ -343,7 +399,9 @@ impl View {
         if id != self.selected && self.choosing.is_some() {
             acts.push(Act::CancelChoosing);
         }
+        self.to_top |= self.selected != id;
         self.selected = id;
+        self.reveal = true;
         self.refresh_fields();
     }
 
@@ -388,6 +446,15 @@ impl View {
 }
 
 const GAP: f32 = 8.0;
+
+/// Draws something at the top of `area` and returns where it is.
+fn part(ui: &mut Ui, area: Rect, show: impl FnOnce(&mut Ui)) -> Rect {
+    let layout = Layout::top_down(Align::Min);
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(area).layout(layout));
+    ui.set_width(area.width());
+    show(&mut ui);
+    Rect::from_min_size(area.min, ui.min_rect().size())
+}
 
 fn spot_is_gone(step: &Step) -> bool {
     step.place().is_some_and(|spot| !on_screen(spot))

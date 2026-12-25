@@ -95,7 +95,7 @@ fn every_choice_reaches_the_setup() {
     let mut harness = open();
     click(&mut harness, "Right button");
     click(&mut harness, "Clicks: Double");
-    click(&mut harness, "Stop: After times");
+    click(&mut harness, "Stop: After a count");
     type_into(&mut harness, "Every, in milliseconds", "2500");
     type_into(&mut harness, "Held for, in milliseconds", "30");
     type_into(&mut harness, "Number of times", "12");
@@ -192,12 +192,12 @@ fn a_run_can_always_be_stopped_and_says_what_is_in_the_way() {
     let states = [
         (State::Running, "Clicking", "Stop (F6)"),
         (State::Countdown(Instant::now() + Duration::from_secs(9)), "Starts in 9", "Cancel (F6)"),
-        (State::Waiting(Blocked::OwnWindow), "Paused", "Stop (F6)"),
-        (State::Waiting(Blocked::OwnFocus), "Paused", "Stop (F6)"),
+        (State::Waiting(Blocked::OwnWindow), "Waiting", "Stop (F6)"),
+        (State::Waiting(Blocked::OwnFocus), "Waiting", "Stop (F6)"),
         (State::Waiting(Blocked::Admin), "Restart as administrator", "Stop (F6)"),
-        (State::Waiting(Blocked::NoScreen), "Paused", "Stop (F6)"),
-        (State::Waiting(Blocked::Refused), "Paused", "Stop (F6)"),
-        (State::Waiting(Blocked::InUse), "Paused", "Stop (F6)"),
+        (State::Waiting(Blocked::NoScreen), "Waiting", "Stop (F6)"),
+        (State::Waiting(Blocked::Refused), "Waiting", "Stop (F6)"),
+        (State::Waiting(Blocked::InUse), "Waiting", "Stop (F6)"),
         (State::Paused, "Continue", "Stop (F6)"),
     ];
     for (state, text, stop) in states {
@@ -344,7 +344,7 @@ fn a_trigger_is_chosen_and_explained() {
     let key = Combo::plain(Key::new(0x21));
     harness.state_mut().view.choose_key(Choosing::BeginTrigger, key);
     harness.run_steps(3);
-    click(&mut harness, "Starts: Released");
+    choose(&mut harness, "Starts: when", "I release a key");
     let expected = Trigger {
         edge: Edge::Release,
         input: Some(Input::Key(Key::new(0x21))),
@@ -353,11 +353,11 @@ fn a_trigger_is_chosen_and_explained() {
     assert_eq!(setup(&harness).beside[0].begin_on, expected);
     assert!(harness.state().view.ready().is_some());
 
-    click(&mut harness, "Starts: A mouse button");
+    choose(&mut harness, "Starts: when", "I press a mouse button");
     click(&mut harness, "Starts: Back");
     let input = setup(&harness).beside[0].begin_on.input;
     assert_eq!(input, Some(Input::Button(Button::Back)));
-    click(&mut harness, "Starts: Step end");
+    choose(&mut harness, "Starts: when", "A step in order ends");
     harness.get_by_label("Choose a step first.");
     assert_eq!(setup(&harness).beside[0].begin_on.source, Source::StepEnd);
 }
@@ -463,7 +463,7 @@ fn a_setup_is_saved_changed_and_opened_again() {
     harness.get_by_label("Changed");
     choose(&mut harness, "Setup: Mining", "New");
     assert_eq!(*setup(&harness), Setup::default());
-    choose(&mut harness, "New setup", "Mining, changed");
+    choose(&mut harness, "Unnamed setup", "Mining, changed");
     assert_eq!((only(&harness).button, only(&harness).clicks), (Button::Right, 2));
     choose(&mut harness, "Setup: Mining", "Go back to how it was saved");
     assert_eq!(only(&harness).clicks, 1);
@@ -478,7 +478,7 @@ fn a_setup_is_saved_changed_and_opened_again() {
 #[test]
 fn a_name_that_is_taken_is_refused() {
     let mut harness = open();
-    choose(&mut harness, "New setup", "Save as…");
+    choose(&mut harness, "Unnamed setup", "Save as…");
     type_into(&mut harness, "Name of the setup", "Mining");
     click(&mut harness, "Save");
     choose(&mut harness, "Setup: Mining", "Save as…");
@@ -511,7 +511,7 @@ fn a_name_that_is_taken_is_refused() {
 fn a_new_name_never_goes_to_another_setup() {
     let mut harness = open();
     assert!(harness.state().view.can_close());
-    choose(&mut harness, "New setup", "Save as…");
+    choose(&mut harness, "Unnamed setup", "Save as…");
     type_into(&mut harness, "Name of the setup", "Mine");
     click(&mut harness, "Save");
     choose(&mut harness, "Setup: Mine", "Rename…");
@@ -528,7 +528,7 @@ fn a_new_name_never_goes_to_another_setup() {
 fn undo_stays_within_one_setup() {
     let mut harness = open();
     click(&mut harness, "Clicks: Double");
-    choose(&mut harness, "New setup", "New");
+    choose(&mut harness, "Unnamed setup", "New");
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run_steps(3);
     assert_eq!(*setup(&harness), Setup::default());
@@ -571,7 +571,7 @@ fn open_two() -> Harness<'static, Test> {
     for (button, name) in [("Right button", "Mining"), ("Middle button", "Fishing")] {
         click(&mut harness, button);
         let shown = harness.query_by_label("Setup: Mining").is_some();
-        choose(&mut harness, if shown { "Setup: Mining" } else { "New setup" }, "Save as…");
+        choose(&mut harness, if shown { "Setup: Mining" } else { "Unnamed setup" }, "Save as…");
         type_into(&mut harness, "Name of the setup", name);
         click(&mut harness, "Save");
     }
@@ -634,7 +634,7 @@ fn another_setup_never_gets_a_key_that_was_asked_for_this_one() {
 fn undo_leaves_the_setup_alone_while_its_name_is_typed() {
     let mut harness = open();
     click(&mut harness, "Clicks: Double");
-    choose(&mut harness, "New setup", "Save as…");
+    choose(&mut harness, "Unnamed setup", "Save as…");
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run_steps(3);
     assert_eq!(only(&harness).clicks, 2);
@@ -644,7 +644,7 @@ fn undo_leaves_the_setup_alone_while_its_name_is_typed() {
 fn after_times_in_the_simple_window_is_always_one_round() {
     let setup_ = Setup { rounds: 5, ..Setup::default() };
     let mut harness = open_with(Settings { setup: setup_, ..Settings::default() });
-    click(&mut harness, "Stop: After times");
+    click(&mut harness, "Stop: After a count");
     assert_eq!((setup(&harness).rounds, harness.state().view.width()), (1, WIDTH));
 }
 
@@ -682,11 +682,11 @@ fn a_trigger_remembers_its_key_while_it_is_a_button() {
     let mut harness = open_with(Settings { setup: setup_, ..Settings::default() });
     harness.get_by_label_contains("Step 2: ").click();
     harness.run_steps(3);
-    click(&mut harness, "Starts: A mouse button");
+    choose(&mut harness, "Starts: when", "I press a mouse button");
     click(&mut harness, "Starts: Back");
-    click(&mut harness, "Starts: A key");
+    choose(&mut harness, "Starts: when", "I press a key");
     assert_eq!(setup(&harness).beside[0].begin_on, begin_on);
-    click(&mut harness, "Starts: A mouse button");
+    choose(&mut harness, "Starts: when", "I press a mouse button");
     let input = setup(&harness).beside[0].begin_on.input;
     assert_eq!(input, Some(Input::Button(Button::Back)));
 }
@@ -834,4 +834,309 @@ fn a_run_of_steps_shows_where_it_is() {
     assert_eq!(*self::setup(&harness), before);
     click(&mut harness, "Stop (F6)");
     assert_eq!(harness.state().acts, [Act::Stop]);
+}
+
+fn many() -> Harness<'static, Test> {
+    let order = (1..=16).map(|id| Step { id, times: 1, ..Step::default() }).collect();
+    let setup = Setup { order, ..Setup::default() };
+    let mut harness = open_with(Settings { setup, ..Settings::default() });
+    harness.set_size(vec2(LIST_WIDTH, 600.0));
+    harness.run_steps(3);
+    harness
+}
+
+#[test]
+fn start_is_in_sight_on_a_small_screen() {
+    let mut long = many();
+    let mut simple = open();
+    simple.set_size(vec2(WIDTH, 600.0));
+    simple.run_steps(3);
+    for harness in [&mut long, &mut simple] {
+        assert!(harness.state().view.height > 600.0, "it doesn't fit");
+        let area = harness.get_by_label("Start").rect();
+        assert!(area.top() > 0.0 && area.bottom() <= 600.0, "{area:?}");
+        click(harness, "Start");
+        assert_eq!(harness.state().acts, [Act::Start]);
+    }
+}
+
+#[test]
+fn a_long_list_scrolls_to_the_step_that_moves_or_gets_the_focus() {
+    let mut harness = many();
+    let start = harness.get_by_label("Start").rect().top();
+    let shown = |harness: &Harness<Test>, step: &str| {
+        let area = harness.get_by_label(step).rect();
+        area.top() > 0.0 && area.bottom() < start
+    };
+    assert!(!shown(&harness, "Step 16: Left click, once"));
+    harness.get_by_label("Step 16: Left click, once").focus();
+    harness.run_steps(30);
+    assert!(shown(&harness, "Step 16: Left click, once"));
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(3);
+    // The editor stays where it is, so this can be done from there.
+    for _ in 0..15 {
+        click(&mut harness, "Move up");
+    }
+    harness.run_steps(30);
+    assert_eq!(setup(&harness).order[0].id, 16);
+    assert!(shown(&harness, "Step 1: Left click, once"));
+}
+
+#[test]
+fn the_keyboard_moves_and_removes_a_step() {
+    let mut harness = many();
+    click(&mut harness, "Step 3: Left click, once");
+    harness.get_by_label("Step 3: Left click, once").focus();
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowUp);
+    harness.run_steps(3);
+    // The focus went along with it, so it goes on.
+    harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowUp);
+    harness.run_steps(3);
+    let ids = |harness: &Harness<Test>| -> Vec<u32> {
+        setup(harness).order.iter().take(4).map(|step| step.id).collect()
+    };
+    assert_eq!(ids(&harness), [3, 1, 2, 4]);
+    harness.get_by_label("1. Left click");
+    for _ in 0..2 {
+        harness.key_press(egui::Key::Delete);
+        harness.run_steps(3);
+    }
+    assert_eq!(ids(&harness), [2, 4, 5, 6]);
+    click(&mut harness, "Undo");
+    click(&mut harness, "Undo");
+    assert_eq!(ids(&harness)[..2], [3, 1]);
+    // In a field these keys are for the text.
+    harness.get_by_label("Every, in milliseconds").focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(3);
+    assert_eq!(setup(&harness).order.len(), 16);
+}
+
+#[test]
+fn the_picture_of_the_mouse_can_be_clicked() {
+    let mut harness = open();
+    // Beside the first name is the left button, and the picture has the same height as the names.
+    let names = harness.get_by_label("Left button").rect();
+    let middle = names.left() - 8.0 - 62.0;
+    for (x, y, button) in [
+        (25.0, 20.0, Button::Right),
+        (0.0, 32.0, Button::Middle),
+        (-49.0, 72.0, Button::Forward),
+        (-49.0, 96.0, Button::Back),
+        (-25.0, 20.0, Button::Left),
+        // This isn't a button, so nothing changes.
+        (0.0, 110.0, Button::Left),
+    ] {
+        let place = egui::pos2(middle + x, names.top() + y);
+        harness.hover_at(place);
+        harness.run_steps(2);
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: place,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(2);
+        }
+        assert_eq!(only(&harness).button, button, "at {x}, {y}");
+    }
+}
+
+#[test]
+fn a_countdown_that_is_too_long_is_explained() {
+    let mut harness = open();
+    let text = "The countdown is 60 seconds at most.";
+    type_into(&mut harness, "Countdown after clicking Start, in seconds", "90");
+    harness.get_by_label(text);
+    assert_eq!(harness.state().view.settings.countdown, 60);
+    type_into(&mut harness, "Countdown after clicking Start, in seconds", "60");
+    assert!(harness.query_by_label(text).is_none());
+}
+
+#[test]
+fn a_long_result_is_not_wider_than_the_window() {
+    for mut harness in [open(), many()] {
+        for end in [End::Stopped, End::Crashed] {
+            let progress = Progress { total: u64::MAX, round: u64::MAX, ..Progress::default() };
+            harness.state_mut().view.status =
+                Status { state: State::Running, progress: progress.clone(), end: None };
+            harness.run_steps(2);
+            harness.state_mut().view.status =
+                Status { state: State::Idle, progress, end: Some(end) };
+            harness.run_steps(3);
+            harness.get_by_label_contains(if end == End::Crashed { "error" } else { "Stopped" });
+            let width = harness.state().view.width();
+            assert_everything_fits(&harness, width);
+        }
+    }
+}
+
+fn focused(harness: &Harness<Test>) -> Option<String> {
+    let nodes = harness.root().children_recursive();
+    let mut nodes = nodes.filter(|node| node.accesskit_node().is_focused());
+    nodes.next().and_then(|node| node.accesskit_node().label())
+}
+
+fn scroll(harness: &mut Harness<Test>, place: egui::Pos2, y: f32) {
+    harness.hover_at(place);
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, y),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(40);
+}
+
+#[test]
+fn the_list_can_be_scrolled_while_a_round_is_tried() {
+    let mut harness = many();
+    let go = |harness: &mut Harness<Test>, step| {
+        let progress = Progress { step: Some(step), round: 1, ..Progress::default() };
+        harness.state_mut().view.trying = true;
+        harness.state_mut().view.status = Status { state: State::Running, progress, end: None };
+        harness.run_steps(40);
+    };
+    let top =
+        |harness: &Harness<Test>| harness.get_by_label("Step 1: Left click, once").rect().top();
+    go(&mut harness, 1);
+    let before = top(&harness);
+    scroll(&mut harness, egui::pos2(200.0, 200.0), -200.0);
+    assert!(top(&harness) < before - 100.0, "{} was {before}", top(&harness));
+    go(&mut harness, 2);
+    let area = harness.get_by_label("Step 2: Left click, once").rect();
+    assert!(area.top() > 60.0, "the next step is shown again: {area:?}");
+}
+
+#[test]
+fn another_setup_begins_at_its_top() {
+    let order: Vec<_> = (1..=16).map(|id| Step { id, times: 1, ..Step::default() }).collect();
+    let setup = Setup { order, ..Setup::default() };
+    let named = |name: &str| Named { name: name.into(), setup: setup.clone(), draft: None };
+    let mut settings = Settings { setup: setup.clone(), ..Settings::default() };
+    settings.library.setups = vec![named("One"), named("Two")];
+    settings.library.open = Some(0);
+    let mut harness = open_with(settings);
+    harness.set_size(vec2(LIST_WIDTH, 600.0));
+    harness.run_steps(3);
+    let tops = |harness: &Harness<Test>| {
+        ["Step 1: Left click, once", "Move up"].map(|name| harness.get_by_label(name).rect().top())
+    };
+    let before = tops(&harness);
+    scroll(&mut harness, egui::pos2(200.0, 200.0), -300.0);
+    scroll(&mut harness, egui::pos2(600.0, 200.0), -300.0);
+    assert!(tops(&harness).iter().zip(before).all(|(now, before)| *now < before));
+    click(&mut harness, "Setup: One");
+    click(&mut harness, "Two");
+    harness.run_steps(40);
+    assert!(tops(&harness).iter().zip(before).all(|(now, before)| (now - before).abs() < 10.0));
+    // The same for another step, and the first one again.
+    scroll(&mut harness, egui::pos2(600.0, 200.0), -300.0);
+    click(&mut harness, "Step 2: Left click, once");
+    click(&mut harness, "Step 1: Left click, once");
+    assert_eq!(tops(&harness)[1], before[1]);
+}
+
+#[test]
+fn messages_leave_room_on_a_small_screen() {
+    let mut harness = open();
+    harness.set_size(vec2(WIDTH, 600.0));
+    let mut release: Release =
+        serde_json::from_str(r#"{"version":"9.8.7","notes":"","url":"","signature":""}"#).unwrap();
+    release.notes = "Something new.\n".repeat(20);
+    harness.state_mut().view.update = Update::Found(release);
+    harness.state_mut().view.notice = Some("Something is wrong.\n".repeat(6));
+    harness.run_steps(5);
+    let bottom = |label: &str| harness.get_by_label(label).rect().bottom();
+    assert!(bottom("Start") <= 600.0, "{}", bottom("Start"));
+    let room = harness.get_by_label("Stop: With F6").rect().top() - bottom("More");
+    assert!(room > 150.0, "{room}");
+}
+
+#[test]
+fn a_long_name_leaves_room_for_the_buttons() {
+    for name in ["Weekly mushrooms", "WWWWWWWWWWWWWWWWWWWW", "Mining and fishing"] {
+        let mut settings = Settings::default();
+        let setup = Setup::default();
+        settings.library.setups = vec![Named { name: name.into(), setup, draft: None }];
+        settings.library.open = Some(0);
+        settings.setup.order[0].clicks = 2;
+        let harness = open_with(settings);
+        let changed = harness.get_by_label("Changed").rect();
+        let save = harness.get_by_label("Save").rect();
+        assert!(changed.right() < save.left(), "{name}: {changed:?} {save:?}");
+        assert!(harness.get_by_label_contains("Setup: ").rect().right() < changed.left());
+    }
+}
+
+#[test]
+fn a_trigger_is_chosen_with_the_keyboard() {
+    let step = Step { id: 2, begin: Begin::Trigger, ..Step::default() };
+    let setup_ = Setup { beside: vec![step], ..Setup::default() };
+    let mut harness = open_with(Settings { setup: setup_, ..Settings::default() });
+    click(&mut harness, "Step 2: Left click, Needs fixing");
+    let press = |harness: &mut Harness<Test>, key| {
+        harness.key_press(key);
+        harness.run_steps(5);
+    };
+    harness.get_by_label("Starts: when").focus();
+    harness.run_steps(2);
+    press(&mut harness, egui::Key::Space);
+    harness.get_by_label("I release a key").focus();
+    harness.run_steps(2);
+    press(&mut harness, egui::Key::Space);
+    assert_eq!(setup(&harness).beside[0].begin_on.edge, Edge::Release);
+    assert!(harness.query_by_label("I press a mouse button").is_none(), "still open");
+    assert_eq!(focused(&harness).as_deref(), Some("Starts: when"));
+    press(&mut harness, egui::Key::Space);
+    harness.get_by_label("I press a mouse button");
+    press(&mut harness, egui::Key::Escape);
+    assert!(harness.query_by_label("I press a mouse button").is_none(), "still open");
+    assert_eq!(focused(&harness).as_deref(), Some("Starts: when"));
+}
+
+#[test]
+fn a_clicked_step_can_be_removed_with_the_keyboard() {
+    let mut harness = many();
+    let row = harness.get_by_label("Step 3: Left click, once").rect().center();
+    harness.hover_at(row);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(2);
+    }
+    for left in (0..16).rev() {
+        harness.key_press(egui::Key::Delete);
+        harness.run_steps(3);
+        if left == 1 {
+            // The window with one step has no list, and there Delete does nothing.
+            assert_eq!(focused(&harness).as_deref(), Some("Add step"));
+            harness.key_press(egui::Key::Delete);
+            harness.run_steps(3);
+            assert_eq!(setup(&harness).order.len(), 1);
+            break;
+        }
+        assert_eq!(setup(&harness).order.len(), left);
+        assert!(focused(&harness).is_some_and(|name| name.starts_with("Step ")), "{left}");
+    }
+}
+
+#[test]
+fn a_screen_reader_hears_what_start_does() {
+    let says = |setup: Setup| {
+        let harness = open_with(Settings { setup, ..Settings::default() });
+        harness.get_by_label("Start").accesskit_node().description()
+    };
+    assert_eq!(says(Setup::default()).as_deref(), Some("Runs until you press F6"));
+    let empty = Setup { order: vec![], ..Setup::default() };
+    assert_eq!(says(empty).as_deref(), Some("First add a step"));
 }
