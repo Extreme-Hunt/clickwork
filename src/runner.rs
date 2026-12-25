@@ -124,9 +124,12 @@ impl Controls {
         true
     }
 
-    /// What the Pause key does.
+    /// What the Pause key does. There is nothing to pause during the countdown.
     pub fn toggle_pause(&self) {
         let mut order = lock(&self.0.order);
+        if matches!(lock(&self.0.status).state, State::Countdown(_)) {
+            return;
+        }
         order.paused = !order.paused;
         self.wake();
     }
@@ -298,7 +301,11 @@ impl<S: System> Worker<S> {
         log::write(&format!("Run started: {order} steps in order, {beside} at the same time"));
         if !delay.is_zero() {
             self.set_state(State::Countdown(start), None);
-            while let Some(left) = start.checked_duration_since(self.sender.system.now()) {
+            loop {
+                let left = start.saturating_duration_since(self.sender.system.now());
+                if left.is_zero() {
+                    break;
+                }
                 if let Some(end) = self.stopped() {
                     return end;
                 }

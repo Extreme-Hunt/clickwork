@@ -715,6 +715,9 @@ fn the_start_key_says_why_nothing_starts() {
     harness.run_steps(3);
     let notice = "Your settings were damaged.\nF6 didn't start anything. First fix what is marked.";
     assert_eq!(harness.state().view.notice.as_deref(), Some(notice), "and what was there stays");
+    harness.get_by_label(notice);
+    click(&mut harness, "Close");
+    assert!(harness.query_by_label(notice).is_none());
 }
 
 #[test]

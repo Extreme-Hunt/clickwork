@@ -75,8 +75,7 @@ impl Target {
         let admin = match self.last[place] {
             Some((last, admin)) if last == process => admin,
             _ => {
-                // A program that doesn't say so is one with more rights than ours.
-                let admin = rights(process).is_none_or(|rights| rights > self.own_rights);
+                let admin = outranks(rights(process), self.own_rights);
                 self.last[place] = Some((process, admin));
                 admin
             }
@@ -140,6 +139,12 @@ fn rights(process: u32) -> Option<u32> {
     }
 }
 
+/// Whether a program may do more than we may. One that doesn't say so does, unless we are the
+/// administrator: then it can be a normal program of another account.
+fn outranks(theirs: Option<u32>, own: u32) -> bool {
+    theirs.map_or(own < ADMIN, |theirs| theirs > own)
+}
+
 /// Whether Clickwork itself runs as administrator.
 pub fn is_admin() -> bool {
     rights(std::process::id()).is_some_and(|rights| rights >= ADMIN)
@@ -184,8 +189,9 @@ mod tests {
     #[test]
     fn rights_are_compared() {
         assert!(rights(std::process::id()).is_some_and(|rights| rights >= NORMAL));
-        // Windows' own first process says nothing to anyone.
-        assert_eq!(rights(4), None);
+        assert!(outranks(Some(ADMIN), NORMAL) && outranks(None, NORMAL));
+        assert!(!outranks(Some(NORMAL), NORMAL) && !outranks(Some(NORMAL), ADMIN));
+        assert!(!outranks(None, ADMIN), "or no run could go on there");
     }
 
     #[test]

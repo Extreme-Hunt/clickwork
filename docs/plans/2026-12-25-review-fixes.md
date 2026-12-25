@@ -29,4 +29,4 @@ the full round. Branch: `review-fixes`. Nothing is published.
 - [x] Window: place, messages, choices, spot fields, undo, names, fonts
 - [x] Tests for what the review could break unnoticed
 - [x] README, CHANGELOG, real-input tests, pictures
-- [ ] An independent review
+- [x] An independent review

@@ -22,6 +22,8 @@ pub struct Fake {
     missed: RefCell<Vec<Input>>,
     cursor: Cell<(i32, i32)>,
     refuses: Cell<bool>,
+    /// It doesn't take a press of this.
+    refuses_press: Cell<Option<Input>>,
     ignores: Cell<bool>,
     blocked: Cell<Option<Blocked>>,
     /// The same for the steps that press this, and whether it is only for a moment.
@@ -42,6 +44,7 @@ impl Default for Fake {
             missed: RefCell::default(),
             cursor: Cell::default(),
             refuses: Cell::default(),
+            refuses_press: Cell::default(),
             ignores: Cell::default(),
             blocked: Cell::default(),
             blocked_step: Cell::default(),
@@ -88,6 +91,10 @@ impl Fake {
     /// It takes no input at all.
     pub fn refuses(&self, refuses: bool) {
         self.refuses.set(refuses);
+    }
+
+    pub fn refuse_press(&self, input: Option<Input>) {
+        self.refuses_press.set(input);
     }
 
     /// An administrator window is in front, which ignores releases.
@@ -142,7 +149,8 @@ impl Fake {
 
 impl System for Fake {
     fn send(&self, events: &[Raw]) -> bool {
-        if self.refuses.get() {
+        let press = self.refuses_press.get().map(Raw::Press);
+        if self.refuses.get() || events.iter().any(|event| Some(*event) == press) {
             return false;
         }
         assert!(self.sent.borrow().len() < 100_000, "presses again and again");

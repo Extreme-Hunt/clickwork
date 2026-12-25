@@ -63,6 +63,7 @@ Known and left for later:
 - `main.rs` still does a lot: starting, following the updater, the panel and importing.
 - Text is spread over the modules, which only matters for a translation.
 - Names in Arabic and Hebrew have their letters, but egui may not join and order them as it should.
-- A protected program that says nothing about its rights counts as an administrator program, so a run pauses there.
+- A protected program that says nothing about its rights counts as an administrator program, so a run pauses there. Not if
+  Clickwork is administrator itself: then a press may be ignored without a message.
 - As administrator, Clickwork trusts a settings file that other programs can change. The README says so.
 - Not tried: a PC without OpenGL 2, the password of another administrator, a hook that Windows really dropped.

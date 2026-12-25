@@ -539,6 +539,44 @@ fn a_press_that_was_not_sent_is_taken_back() {
     assert_eq!(engine.progress().count, 0);
 }
 
+#[test]
+fn a_press_that_was_not_sent_starts_nothing() {
+    let follow = Trigger { source: Source::Sequence, ..on(Input::Key(F), Edge::Press) };
+    let step = Step { begin: Begin::Trigger, begin_on: follow, ..key(1, E) };
+    let mut engine = Engine::new(Setup { order: vec![key(9, F)], ..beside(step) });
+    assert_eq!(engine.next(ms(0), &mut yes), Next::Send(vec![KeyDown(F)]));
+    engine.refuse(ms(0));
+    engine.resume(ms(50));
+    // Something is in the way of F now, but not of E.
+    for time in 50..200 {
+        let next = engine.next(ms(time), &mut |step| step.id == 1);
+        assert!(!matches!(next, Next::Send(_)), "{next:?} at {time}");
+    }
+}
+
+#[test]
+fn a_hold_that_is_refused_after_a_pause_still_counts() {
+    let mut engine = Engine::new(endless(Step { action: Action::Hold, ..key(1, E) }));
+    assert_eq!(engine.next(ms(0), &mut yes), Next::Send(vec![KeyDown(E)]));
+    engine.pause(ms(100));
+    engine.resume(ms(200));
+    assert_eq!(engine.next(ms(200), &mut yes), Next::Send(vec![KeyDown(E)]));
+    engine.refuse(ms(200));
+    assert_eq!(engine.progress().total, 1);
+}
+
+#[test]
+fn a_pause_is_not_a_release_that_starts_a_step() {
+    let follow = Trigger { source: Source::Sequence, ..on(Input::Key(F), Edge::Release) };
+    let step = Step { begin: Begin::Trigger, begin_on: follow, ..key(1, E) };
+    let slow = Step { interval_ms: 5000, press_ms: 100, ..key(9, F) };
+    let mut engine = Engine::new(Setup { order: vec![slow], ..beside(step) });
+    play(&mut engine, 0, 50);
+    engine.pause(ms(60));
+    engine.resume(ms(500));
+    assert!(!all(play(&mut engine, 500, 550)).contains(&KeyDown(E)));
+}
+
 // ---- Any setup ----
 
 /// Simple random numbers, the same ones every time.

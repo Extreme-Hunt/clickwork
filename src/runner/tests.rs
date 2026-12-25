@@ -100,6 +100,19 @@ fn a_refused_press_does_not_count_and_is_tried_again() {
 }
 
 #[test]
+fn a_refused_press_releases_the_rest_at_once() {
+    let beside = vec![Step { id: 2, ..hold(F) }];
+    let setup = Setup { beside, ..endless(key(E)) };
+    let (worker, _) = run("rest", setup, |fake, controls| {
+        fake.at(150, |fake| fake.refuse_press(Some(E)));
+        stop_at(fake, controls, 1000);
+    });
+    let sent = worker.sender.system.take_presses();
+    let released = sent.iter().find(|(_, raw)| *raw == Release(F));
+    assert_eq!(released, Some(&(200, Release(F))), "{sent:?}");
+}
+
+#[test]
 fn a_hold_comes_back_after_a_tap_of_the_user() {
     let (worker, _) = run("tap", endless(hold(E)), |fake, controls| {
         fake.at(300, |fake| fake.user(E, true));
@@ -223,6 +236,28 @@ fn what_a_crash_left_down_is_released_once_that_is_possible() {
 }
 
 #[test]
+fn what_is_still_down_after_a_crash_is_noted_in_the_next_run_too() {
+    let folder = folder("again");
+    let path = folder.join("held.json");
+    fs::write(&path, serde_json::to_vec(&[Command::release(E)]).unwrap()).unwrap();
+    let fake = Fake::default();
+    fake.left_down(&[E]);
+    fake.set_ignores(true);
+    let shared = Arc::new(Shared::new(Box::new(|| {}), Box::new(|| {})));
+    let controls = Controls(shared.clone());
+    let note = path.clone();
+    fake.at(150, move |fake| {
+        let noted: Vec<Command> = serde_json::from_slice(&fs::read(&note).unwrap()).unwrap();
+        assert!(noted.contains(&Command::release(E)) && noted.contains(&Command::release(F)));
+        fake.set_ignores(false);
+    });
+    stop_at(&fake, &controls, 1000);
+    let mut worker = Worker::new(fake, shared, path.clone());
+    go(&mut worker, &controls, endless(key(F)));
+    assert!(!worker.sender.holds_anything() && !path.exists());
+}
+
+#[test]
 fn a_pause_releases_and_goes_on_from_the_same_place() {
     let (worker, status) = run("pause", times(3, key(E)), |fake, controls| {
         let (pause, resume) = (controls.clone(), controls.clone());
@@ -275,6 +310,20 @@ fn a_countdown_waits_and_can_be_cancelled() {
     worker.work();
     assert_eq!(worker.sender.system.take_presses(), []);
     assert_eq!(controls.status().end, Some(End::Stopped));
+}
+
+#[test]
+fn the_pause_key_does_nothing_during_a_countdown() {
+    let (mut worker, controls, _folder) = worker("pause-countdown", Fake::default());
+    let pause = controls.clone();
+    worker.sender.system.at(1000, move |_| pause.toggle_pause());
+    // Only if it is paused, or it would wait for ever.
+    stop_at(&worker.sender.system, &controls, 9000);
+    controls.start(times(1, key(E)), Duration::from_secs(3));
+    lock(&controls.0.order).quit = true;
+    worker.work();
+    assert_eq!(worker.sender.system.take_presses(), tap(E, 3000));
+    assert_eq!(controls.status().end, Some(End::Finished));
 }
 
 #[test]

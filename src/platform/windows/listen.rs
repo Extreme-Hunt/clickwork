@@ -274,15 +274,7 @@ fn listen(hotkey: Key, on_event: Box<dyn Fn(Event)>, ready: &mpsc::Sender<Result
             }
             match message.message {
                 WM_HOTKEY => {
-                    // The hook sees the key first, unless Windows dropped it.
-                    let missed = with_state(|state| {
-                        let handled = state.hook_saw.is_some_and(|t| t.elapsed() < REPEAT / 4);
-                        if !handled && !state.capturing {
-                            state.toggle();
-                        }
-                        !handled
-                    });
-                    if missed {
+                    if with_state(State::hotkey_without_hook) {
                         match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) {
                             Ok(new) => {
                                 let _ = UnhookWindowsHookEx(hook);
@@ -442,6 +434,34 @@ impl State {
         (self.on_event)(Event::Hotkey);
     }
 
+    /// Windows itself says that the hotkey was pressed. The hook sees the key first, unless Windows
+    /// dropped it. Returns whether it did.
+    fn hotkey_without_hook(&mut self) -> bool {
+        if self.hook_saw.is_some_and(|time| time.elapsed() < REPEAT / 4) {
+            return false;
+        }
+        if !self.capturing {
+            if !self.hotkey_repeats() {
+                self.toggle();
+            }
+            // It is still down, and the next hook sees it repeat.
+            self.hotkey_down = Some(Instant::now());
+            self.swallow(self.hotkey);
+        }
+        true
+    }
+
+    fn hotkey_repeats(&self) -> bool {
+        self.hotkey_down.is_some_and(|time| time.elapsed() < REPEAT)
+    }
+
+    /// Keeps the release of this key from other apps too.
+    fn swallow(&mut self, key: Key) {
+        if !self.swallowed.contains(&key) {
+            self.swallowed.push(key);
+        }
+    }
+
     /// The hotkey is for the user. When Clickwork sends that key itself, nothing happens.
     fn own_key(&mut self, key: Key) -> bool {
         if key == self.hotkey {
@@ -504,14 +524,13 @@ impl State {
         }
         if key == self.hotkey {
             self.hook_saw = Some(Instant::now());
-            let repeated = self.hotkey_down.is_some_and(|time| time.elapsed() < REPEAT);
-            if !repeated {
+            if !self.hotkey_repeats() {
                 let modified = MODIFIERS.iter().any(|m| user_holds(*m));
                 if modified && !RUNNING.load(Relaxed) {
                     return false;
                 }
                 self.toggle();
-                self.swallowed.push(key);
+                self.swallow(key);
             }
             self.hotkey_down = Some(Instant::now());
             return true;
@@ -651,6 +670,18 @@ mod tests {
             assert!(state.key(F6, true));
         }
         assert!(state.key(F6, false));
+        assert_eq!(events.take(), [Event::Hotkey]);
+        // Windows dropped the hook, and the new one sees the key repeat. That is still one press.
+        state.hook_saw = None;
+        assert!(state.hotkey_without_hook());
+        assert!(state.key(F6, true) && state.key(F6, true));
+        assert!(!state.hotkey_without_hook(), "the hook works again");
+        assert!(state.key(F6, false) && state.swallowed.is_empty());
+        assert_eq!(events.take(), [Event::Hotkey]);
+        // It was dropped while the key was down.
+        assert!(state.key(F6, true));
+        state.hook_saw = None;
+        assert!(state.hotkey_without_hook() && state.key(F6, false));
         assert_eq!(events.take(), [Event::Hotkey]);
         // With Ctrl it belongs to other apps, but not during a run.
         assert!(!state.key(LEFT_CTRL, true));

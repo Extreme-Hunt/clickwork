@@ -290,6 +290,18 @@ mod tests {
     }
 
     #[test]
+    fn a_new_hold_has_to_be_seen_down_again() {
+        let mut sender = Sender::new(Fake::default());
+        sender.send(&[KeyDown(A)]);
+        assert!(!sender.lost(&hold(A)));
+        sender.send(&[KeyUp(A)]);
+        // Another app comes to the front, with another keyboard layout.
+        sender.system.hides(Input::Key(A));
+        sender.send(&[KeyDown(A)]);
+        assert!(!sender.lost(&hold(A)));
+    }
+
+    #[test]
     fn only_what_is_really_down_is_taken_over_after_a_crash() {
         let fake = Fake::default();
         fake.left_down(&[Input::Key(A), LEFT]);
