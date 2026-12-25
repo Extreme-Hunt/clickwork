@@ -58,6 +58,9 @@ Two independent reviews of all of `main` found nothing critical, six important p
 for what is listed here. The suspicion about keyboard layouts was right: Windows keeps the state of a key under the layout
 of the app in front, and a hold was pressed again and again there.
 
+A third review, of these fixes, found two more important points, both fixed. Trying the real app then showed that Windows
+skipped our keyboard hook while Clickwork itself was in front, and that a window could still open behind the taskbar.
+
 Known and left for later:
 
 - `main.rs` still does a lot: starting, following the updater, the panel and importing.
