@@ -18,6 +18,8 @@ use eframe::egui::{
 
 const INDENT: f32 = 24.0;
 const HEIGHT: f32 = 42.0;
+/// How wide the part of a step is that removes it.
+const CROSS: f32 = 36.0;
 /// Between the steps, which belong together.
 const CLOSE: f32 = 5.0;
 
@@ -135,6 +137,14 @@ impl View {
         if response.clicked() && !selected {
             self.select(step.id, acts);
         }
+        // The keyboard has Delete for it, so it isn't one more stop for Tab.
+        let cross = area.with_min_x(area.right() - CROSS);
+        let remove = (!self.trying).then(|| {
+            let remove = ui.interact(cross, response.id.with("remove"), Sense::CLICK);
+            let label = format!("Remove step {number}: {name}");
+            remove.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+            remove.on_hover_text("Remove (Delete)")
+        });
         // Once for each step that begins, so that the user can scroll in the meantime.
         let begins = runs
             && self.status.progress.step == Some(step.id)
@@ -169,11 +179,19 @@ impl View {
         let ink_right = if wrong && !runs { colors.error } else { ink };
         let font = FontId::proportional(16.0);
         let detail = painter.layout_no_wrap(detail, font, ink_right);
-        let from = area.right() - 12.0 - detail.size().x;
+        let right = if remove.is_some() { cross.left() } else { area.right() - 12.0 };
+        let from = right - detail.size().x;
         let height = detail.size().y;
         painter.galley(pos2(from, y - height / 2.0), detail, ink_right);
         let room = Rect::from_min_max(area.min, pos2(from - 10.0, area.max.y));
         painter.with_clip_rect(room).text(left(38.0), Align2::LEFT_CENTER, name, bold(16.0), ink);
+        if let Some(remove) = &remove {
+            let color = if remove.hovered() { colors.error } else { colors.quiet };
+            let (middle, line) = (pos2(cross.center().x, y), Stroke::new(2.0, color));
+            for x in [-4.5, 4.5] {
+                painter.line_segment([middle - vec2(x, 4.5), middle + vec2(x, 4.5)], line);
+            }
+        }
         if let Some(Part { from, length, round }) = part {
             let line = Rect::from_min_max(
                 pos2(area.left() + 12.0, area.bottom() - 8.0),
@@ -195,6 +213,9 @@ impl View {
         }
         if response.has_focus() {
             focus_ring(ui, area, colors.accent, 8);
+        }
+        if remove.is_some_and(|remove| remove.clicked()) {
+            self.remove_step(step.id, acts);
         }
     }
 

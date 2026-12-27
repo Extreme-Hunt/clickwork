@@ -20,7 +20,7 @@ During a run there is only a small panel.
 - Steps can also run at the same time as the others, from the start, from each round, or from a trigger: a key or mouse
   button that you or another step presses or releases, or the start or end of a step.
 - A small panel shows the run and never takes the keyboard from your game. *Try one round* shows it in the list instead.
-- Undo with Ctrl+Z, redo with Ctrl+Y. In the list, Delete removes a step and Alt with an arrow key moves it.
+- Undo with Ctrl+Z, redo with Ctrl+Y. In the list, the × or Delete removes a step, and Alt with an arrow key moves it.
 - Keep setups under a name, and share them as files. Drop such a file on the window to import it.
 - Updates itself, after asking.
 
