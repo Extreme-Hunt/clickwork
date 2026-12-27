@@ -27,8 +27,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # rustup installs the toolchain in rust-toolchain.toml.
-      - run: rustup toolchain install
+      # By name, because rustup only accepts a file with the system in the name if it is installed.
+      - name: Install the toolchain in rust-toolchain.toml
+        run: |
+          name=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$name" --profile minimal --component clippy,rustfmt
       # Not for a release: nothing from outside this build may end up in what is signed.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
