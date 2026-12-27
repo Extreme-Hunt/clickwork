@@ -2,6 +2,16 @@
 
 Clicks the mouse and presses keys for you. One small window for both, written in Rust.
 
+<img src="docs/images/one-step.png" width="440" alt="The window with one step: click the left button every 100 ms, until F6 is pressed">
+
+With more steps, the window becomes a list. The lines show when each step happens in a round.
+
+<img src="docs/images/steps.png" width="864" alt="The window with a list: a click, a wait, a group that repeats and a held key, with two more steps at the same time">
+
+During a run there is only a small panel.
+
+<img src="docs/images/panel.png" width="480" alt="The panel during a run: step 6 holds E in round 12, with buttons to pause and stop">
+
 - Any mouse button, also the ones at the side (single, double, triple), or any key or combination.
 - Again and again, at an interval in milliseconds, or held down.
 - Where the cursor is, or at a fixed spot that you click or type. The cursor goes back afterwards.

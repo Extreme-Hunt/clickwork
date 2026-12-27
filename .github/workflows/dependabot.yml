@@ -1,0 +1,32 @@
+name: Dependabot
+
+# Lets the small updates of Dependabot merge by themselves once every check has passed. The rule on
+# main that asks for those checks is what makes it wait. The rest waits for a person: big steps, egui,
+# the build steps of GitHub, and updates that bring in a library that wasn't there before.
+
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    name: Merge small updates
+    # "small" is the group in .github/dependabot.yml.
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/cargo/small-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.html_url }}
+    steps:
+      - run: |
+          gh pr diff "$PR" > changes
+          if new=$(grep '^+name = ' changes); then
+              echo "::notice::Not by itself, because of new libraries: ${new//$'\n'/ }"
+              # Fails when it was never on, which is fine.
+              gh pr merge "$PR" --disable-auto || true
+          else
+              gh pr merge "$PR" --auto --merge
+          fi
