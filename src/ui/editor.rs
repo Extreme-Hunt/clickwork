@@ -120,10 +120,6 @@ impl View {
                 self.select(copy, acts);
                 same = false;
             }
-            if button(ui, "Remove").clicked() {
-                self.remove_step(id, acts);
-                same = false;
-            }
         });
         ui.add_space(GAP);
         if same && step.presses() {
@@ -139,10 +135,13 @@ impl View {
         same
     }
 
-    /// Removes a step and selects the one that takes its place.
+    /// Removes a step. If it was selected, the one that takes its place is now.
     pub(super) fn remove_step(&mut self, id: u32, acts: &mut Vec<Act>) {
         let number = self.settings.setup.number(id).unwrap_or(1);
         self.settings.setup.remove(id);
+        if self.settings.setup.step(self.selected).is_some() {
+            return;
+        }
         let next = self.settings.setup.steps().take(number).last().map(|(step, _)| step.id);
         self.select(next.unwrap_or(0), acts);
     }

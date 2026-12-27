@@ -304,9 +304,8 @@ fn steps_are_added_edited_and_removed() {
     click(&mut harness, "Move down");
     let kinds: Vec<_> = setup(&harness).order.iter().map(|step| step.kind).collect();
     assert_eq!(kinds, [Kind::Wait, Kind::Mouse, Kind::Key]);
-    click(&mut harness, "Remove");
-    click(&mut harness, "Step 1: Wait, 750 ms");
-    click(&mut harness, "Remove");
+    click(&mut harness, "Remove step 2: Left click");
+    click(&mut harness, "Remove step 1: Wait");
     assert_eq!(harness.state().view.width(), WIDTH, "one plain step is the simple window again");
     assert_eq!(only(&harness).times, 3, "and that step is as it was");
 }
@@ -1139,4 +1138,67 @@ fn a_screen_reader_hears_what_start_does() {
     assert_eq!(says(Setup::default()).as_deref(), Some("Runs until you press F6"));
     let empty = Setup { order: vec![], ..Setup::default() };
     assert_eq!(says(empty).as_deref(), Some("First add a step"));
+}
+
+fn click_at(harness: &mut Harness<Test>, place: egui::Pos2) {
+    harness.hover_at(place);
+    harness.run_steps(2);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: place,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(3);
+    }
+}
+
+#[test]
+fn a_step_is_removed_without_leaving_the_one_that_is_edited() {
+    let mut harness = many();
+    click(&mut harness, "Step 3: Left click, once");
+    click(&mut harness, "Right button");
+    let row = harness.get_by_label("Step 1: Left click, once").rect();
+    click_at(&mut harness, egui::pos2(row.right() - 18.0, row.center().y));
+    assert_eq!(setup(&harness).order[0].id, 2);
+    assert_eq!(setup(&harness).order.len(), 15);
+    harness.get_by_label("2. Right click");
+    // The one that is edited: the next one takes its place.
+    click(&mut harness, "Remove step 2: Right click");
+    harness.get_by_label("2. Left click");
+    assert_eq!(setup(&harness).order[1].id, 4);
+    click(&mut harness, "Undo");
+    assert_eq!(setup(&harness).order[1].button, Button::Right);
+    // Beside the cross, a step is only selected.
+    let row = harness.get_by_label("Step 1: Left click, once").rect();
+    click_at(&mut harness, egui::pos2(row.right() - 45.0, row.center().y));
+    assert_eq!(setup(&harness).order.len(), 15);
+    harness.get_by_label("1. Left click");
+}
+
+#[test]
+fn a_group_is_removed_with_what_is_in_it() {
+    let inside = Step { id: 3, times: 1, ..Step::default() };
+    let group = Step { id: 2, kind: Kind::Group, steps: vec![inside], ..Step::default() };
+    let last = Step { id: 4, kind: Kind::Wait, ..Step::default() };
+    let order = vec![Step { times: 1, ..Step::default() }, group, last];
+    let setup_ = Setup { order, ..Setup::default() };
+    let mut harness = open_with(Settings { setup: setup_, ..Settings::default() });
+    click(&mut harness, "Step 3: Left click, once");
+    click(&mut harness, "Remove step 2: Group");
+    let ids: Vec<_> = setup(&harness).order.iter().map(|step| step.id).collect();
+    assert_eq!(ids, [1, 4]);
+    harness.get_by_label("2. Wait");
+}
+
+#[test]
+fn nothing_is_removed_while_a_round_is_tried() {
+    let mut harness = many();
+    assert!(harness.query_by_label("Remove step 1: Left click").is_some());
+    harness.state_mut().view.trying = true;
+    harness.state_mut().view.status =
+        Status { state: State::Running, progress: Progress::default(), end: None };
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Remove step 1: Left click").is_none());
 }
